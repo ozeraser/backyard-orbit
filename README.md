@@ -22,10 +22,33 @@ Your location never leaves your Home Assistant.
 
 ## Installing
 
-1. In HACS, add this repository as a custom repository of type *Integration*, install
-   **Satellite Tracker Local**, and restart Home Assistant.
-   (Or copy `custom_components/satellitetracker_local` into your `config/custom_components` folder.)
-2. Go to **Settings -> Devices & services -> Add integration** and choose **Satellite Tracker Local**.
+### From the Home Assistant Marketplace
+
+1. Open **Marketplace** in the Home Assistant sidebar.
+2. Press **Add from link** (top right).
+3. Paste `https://github.com/ozeraser/satellite-tracker-local` and press **Add**.
+4. Search the Marketplace for **Satellite Tracker Local** and open it.
+5. Press **Install**, then confirm. It is ready straight away; no restart is needed.
+6. Press **Set up** to add your first satellite.
+
+To add more satellites later, go to **Settings -> Devices & services -> Satellite Tracker Local**
+and press **Add entry**.
+
+### With HACS
+
+Add this repository as a custom repository of type *Integration*, install
+**Satellite Tracker Local**, and restart Home Assistant. Then go to
+**Settings -> Devices & services -> Add integration** and choose **Satellite Tracker Local**.
+
+### By hand
+
+Copy the `custom_components/satellitetracker_local` folder into the `custom_components` folder
+of your Home Assistant configuration, restart Home Assistant, and add the integration as above.
+
+### If you also have the original Satellite Tracker (N2YO) installed
+
+The two can run side by side. Entities for a satellite that both track get `_2` added to their
+IDs here, because the names collide. Remove the satellite from the original to avoid that.
 
 ## Adding a satellite
 
