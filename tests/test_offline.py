@@ -1,0 +1,427 @@
+"""Offline test of the whole integration, with Home Assistant replaced by small stand-ins.
+
+    python tests/test_offline.py
+
+No network and no Home Assistant needed: the fake web session serves the orbit data saved in
+tests/tle/. This checks the setup screens, the coordinators and every entity's values. It does
+not replace trying the integration in a real Home Assistant, because the stand-ins only
+imitate the parts of Home Assistant this integration uses.
+"""
+import asyncio
+import datetime as dt
+import json
+import os
+import sys
+import time
+import types
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TLE_DIR = os.path.join(HERE, "tle")
+sys.path.insert(0, os.path.join(HERE, "..", "custom_components"))
+
+CELESTRAK_CALLS = []          # every request the integration makes, for counting
+PLACE = {"latitude": -33.87, "longitude": 151.21, "elevation": 20.0}      # Sydney
+
+# The saved orbit data dates from 1 December 2026. Pretend it is always that day, so the test
+# gives the same answers however old the files get. The clock still ticks from there.
+_REAL_TIME, _STARTED = time.time, time.time()
+time.time = lambda: 1796100000.0 + (_REAL_TIME() - _STARTED)
+
+
+# =============================================================================================
+#  Stand-ins for Home Assistant
+# =============================================================================================
+
+def module(name, **attrs):
+    mod = types.ModuleType(name)
+    mod.__dict__.update(attrs)
+    sys.modules[name] = mod
+    return mod
+
+
+class FakeResponse:
+    def __init__(self, text):
+        self.status, self._text = 200, text
+
+    async def text(self):
+        return self._text
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+class FakeSession:
+    """Answers like CelesTrak, from the files in tests/tle/."""
+    offline = False
+
+    def get(self, url, params=None, headers=None, timeout=None):
+        CELESTRAK_CALLS.append(params.get("CATNR") or "NAME=" + params["NAME"])
+        if FakeSession.offline:
+            raise sys.modules["aiohttp"].ClientError("offline")
+        if "CATNR" in params:
+            path = os.path.join(TLE_DIR, "%s.txt" % params["CATNR"])
+            return FakeResponse(open(path).read() if os.path.exists(path) else "No GP data found")
+        wanted = params["NAME"].upper()
+        found = [open(os.path.join(TLE_DIR, f)).read() for f in sorted(os.listdir(TLE_DIR))]
+        found = [t for t in found if wanted in t.splitlines()[0].upper()]
+        return FakeResponse("".join(found) if found else "No GP data found")
+
+
+class FakeStore:
+    """Home Assistant's on-disk storage, kept in memory."""
+    saved = {}
+
+    def __init__(self, hass, version, key):
+        self.key = key
+
+    async def async_load(self):
+        return json.loads(json.dumps(FakeStore.saved[self.key])) if self.key in FakeStore.saved else None
+
+    async def async_save(self, data):
+        FakeStore.saved[self.key] = json.loads(json.dumps(data))
+
+
+class FakeEntry:
+    count = 0
+
+    def __init__(self, data, options=None):
+        FakeEntry.count += 1
+        self.entry_id = "entry%d" % FakeEntry.count
+        self.data, self.options = data, options or {}
+
+    def async_on_unload(self, func):
+        pass
+
+    def add_update_listener(self, func):
+        return lambda: None
+
+
+class FakeHass:
+    def __init__(self):
+        self.data = {}
+        self.config = types.SimpleNamespace(location_name="Home", **PLACE)
+        self.config_entries = types.SimpleNamespace(
+            async_forward_entry_setups=self._forward, async_unload_platforms=self._unload, async_reload=self._unload)
+        self.forwarded = []
+
+    async def _forward(self, entry, platforms):
+        self.forwarded.append((entry.entry_id, list(platforms)))
+
+    async def _unload(self, *a):
+        return True
+
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
+
+class AbortFlow(Exception):
+    pass
+
+
+class FlowBase:
+    """What Home Assistant's ConfigFlow / OptionsFlow give a flow: forms and results as dicts."""
+    configured = set()
+    entries = []                 # entries created so far, as Home Assistant would report them
+
+    def _async_current_entries(self):
+        return FlowBase.entries
+
+    def __init_subclass__(cls, domain=None, **kwargs):
+        super().__init_subclass__(**kwargs)
+
+    def async_show_form(self, *, step_id, data_schema=None, errors=None):
+        return {"type": "form", "step_id": step_id, "schema": data_schema, "errors": errors or {}}
+
+    def async_create_entry(self, *, title, data, options=None):
+        FlowBase.entries.append(types.SimpleNamespace(data=data))
+        return {"type": "create_entry", "title": title, "data": data, "options": options or {}}
+
+    async def async_set_unique_id(self, unique_id):
+        self._unique_id = unique_id
+
+    def _abort_if_unique_id_configured(self):
+        if self._unique_id in FlowBase.configured:
+            raise AbortFlow("already_configured")
+        FlowBase.configured.add(self._unique_id)
+
+
+class UpdateFailed(Exception):
+    pass
+
+
+class DataUpdateCoordinator:
+    def __init__(self, hass, logger, *, config_entry=None, name=None, update_interval=None):
+        self.hass, self.name, self.update_interval = hass, name, update_interval
+        self.data, self.last_update_success = None, False
+
+    async def async_config_entry_first_refresh(self):
+        self.data = await self._async_update_data()
+        self.last_update_success = True
+
+
+class CoordinatorEntity:
+    def __init__(self, coordinator):
+        self.coordinator = coordinator
+        self.hass = coordinator.hass
+        self.writes = 0
+
+    async def async_added_to_hass(self):
+        pass
+
+    def async_on_remove(self, func):
+        pass
+
+    def async_write_ha_state(self):
+        self.writes += 1
+
+
+class Marker:
+    """Stand-in for voluptuous Required/Optional: just remembers the field name and default."""
+
+    def __init__(self, key, default=None):
+        self.key, self.default = key, default
+
+    def __hash__(self):
+        return hash(self.key)
+
+    def __eq__(self, other):
+        return getattr(other, "key", other) == self.key
+
+
+module("voluptuous", Schema=lambda fields: fields, Required=Marker, Optional=Marker,
+       In=lambda choices: ("in", choices), All=lambda *a: a, Coerce=lambda t: t, Range=lambda **k: k)
+module("aiohttp", ClientError=type("ClientError", (Exception,), {}), ClientTimeout=lambda total=None: None)
+module("homeassistant")
+module("homeassistant.const", CONF_ELEVATION="elevation", CONF_LATITUDE="latitude", CONF_LONGITUDE="longitude",
+       CONF_NAME="name", CONF_RADIUS="radius", CONF_SCAN_INTERVAL="scan_interval", CONF_TYPE="type",
+       UnitOfTime=types.SimpleNamespace(SECONDS="s"))
+module("homeassistant.core", HomeAssistant=FakeHass, callback=lambda f: f)
+module("homeassistant.config_entries", ConfigEntry=FakeEntry, ConfigFlow=FlowBase, OptionsFlow=FlowBase)
+module("homeassistant.exceptions", ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}))
+module("homeassistant.helpers")
+module("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda hass: FakeSession())
+module("homeassistant.helpers.storage", Store=FakeStore)
+module("homeassistant.helpers.update_coordinator", DataUpdateCoordinator=DataUpdateCoordinator,
+       UpdateFailed=UpdateFailed, CoordinatorEntity=CoordinatorEntity)
+module("homeassistant.helpers.device_registry", DeviceInfo=dict)
+module("homeassistant.helpers.event", async_track_time_interval=lambda hass, func, interval: (lambda: None))
+module("homeassistant.util")
+module("homeassistant.util.dt", as_local=lambda d: d.astimezone(),
+       utc_from_timestamp=lambda ts: dt.datetime.fromtimestamp(ts, dt.timezone.utc))
+module("homeassistant.components")
+module("homeassistant.components.sensor", SensorEntity=type("SensorEntity", (), {}))
+module("homeassistant.components.binary_sensor", BinarySensorEntity=type("BinarySensorEntity", (), {}))
+module("homeassistant.components.device_tracker", TrackerEntity=type("TrackerEntity", (), {}))
+module("homeassistant.components.device_tracker.const", SourceType=types.SimpleNamespace(GPS="gps"))
+
+import satellitetracker_local as integration  # noqa: E402
+from satellitetracker_local import binary_sensor, config_flow, device_tracker, local_api, sensor  # noqa: E402
+from satellitetracker_local.const import DOMAIN  # noqa: E402
+
+
+# =============================================================================================
+#  The tests
+# =============================================================================================
+
+async def add_entities_for(hass, entry):
+    """Run each platform's setup and collect the entities it creates."""
+    entities = []
+    platforms = [p for eid, ps in hass.forwarded if eid == entry.entry_id for p in ps]
+    for name, mod in (("sensor", sensor), ("binary_sensor", binary_sensor), ("device_tracker", device_tracker)):
+        if name in platforms:
+            await mod.async_setup_entry(hass, entry, entities.extend)
+    return entities
+
+
+async def run_flow(hass, steps):
+    """Drive the add-entry screens with a list of submitted forms; return the last result."""
+    flow = config_flow.ConfigFlow()
+    flow.hass = hass
+    result = await flow.async_step_user()
+    for values in steps:
+        result = await getattr(flow, "async_step_" + result["step_id"])(values)
+    return result
+
+
+async def main():
+    hass = FakeHass()
+
+    # ---- setup screens ----------------------------------------------------------------------
+    first = await run_flow(hass, [])
+    assert first["type"] == "form" and first["step_id"] == "user"
+
+    by_number = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "", **PLACE}])
+    assert by_number["type"] == "create_entry" and by_number["title"] == "ISS (ZARYA)", by_number
+    assert by_number["data"]["satellite"] == 25544 and by_number["data"]["type"] == "satellite"
+    print("add by number:      ", by_number["title"])
+
+    several = await run_flow(hass, [{"type": "satellite"}, {"query": "meteor", "name": "", **PLACE}])
+    assert several["type"] == "form" and several["step_id"] == "pick", several
+    choices = [v for k, v in several["schema"].items()][0][1]
+    assert set(choices) == {57166, 59051}, choices
+    print("search 'meteor':    ", sorted(choices.values()))
+    calls_before = len(CELESTRAK_CALLS)
+    picked = await run_flow(hass, [{"type": "satellite"}, {"query": "meteor", "name": "", **PLACE}, {"satellite": 57166}])
+    assert picked["type"] == "create_entry" and picked["data"]["satellite"] == 57166 and picked["title"] == "METEOR-M2 3"
+    assert CELESTRAK_CALLS[calls_before:] == ["NAME=meteor"], "picking a search result must not fetch it again"
+
+    one_match = await run_flow(hass, [{"type": "satellite"}, {"query": "himawari", "name": "Weather sat", **PLACE}])
+    assert one_match["type"] == "create_entry" and one_match["title"] == "Weather sat" and one_match["data"]["satellite"] == 41836
+    print("single match + own name:", one_match["title"], one_match["data"]["satellite"])
+
+    unknown = await run_flow(hass, [{"type": "satellite"}, {"query": "99999", "name": "", **PLACE}])
+    assert unknown["errors"] == {"base": "satellite_not_found"}, unknown
+    no_name = await run_flow(hass, [{"type": "satellite"}, {"query": "zzzz", "name": "", **PLACE}])
+    assert no_name["errors"] == {"base": "satellite_not_found"}, no_name
+    FakeSession.offline = True
+    offline = await run_flow(hass, [{"type": "satellite"}, {"query": "20580", "name": "", **PLACE}])
+    assert offline["errors"] == {"base": "cannot_connect"}, offline
+    FakeSession.offline = False
+    try:
+        await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "", **PLACE}])
+        raise SystemExit("adding the same satellite at the same place twice should be refused")
+    except AbortFlow:
+        pass
+    second_place = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "ISS from Melbourne",
+                                                                   "latitude": -37.81, "longitude": 144.96, "elevation": 30.0}])
+    assert second_place["type"] == "create_entry" and second_place["title"] == "ISS from Melbourne"
+    third_place = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "",
+                                                                  "latitude": -27.47, "longitude": 153.03, "elevation": 20.0}])
+    assert third_place["title"] == "ISS (ZARYA) (-27.47, 153.03)", third_place["title"]
+    print("another place, no name given ->", third_place["title"])
+    print("errors, duplicates and a second location: ok")
+
+    # ---- a low satellite: setup, entities ---------------------------------------------------
+    iss = FakeEntry(by_number["data"])
+    assert await integration.async_setup_entry(hass, iss)
+    entities = await add_entities_for(hass, iss)
+    kinds = sorted(type(e).__name__ for e in entities)
+    assert kinds == ["PassSensor"] * 10 + ["PassWarningSensor"] * 2 + ["SatelliteTracker"], kinds
+    assert len({e._attr_unique_id for e in entities}) == 13 and all(iss.entry_id in e._attr_unique_id for e in entities)
+    radio0 = next(e for e in entities if e._attr_name == "ISS (ZARYA) Radio Pass 0")
+    visual0 = next(e for e in entities if e._attr_name == "ISS (ZARYA) Visual Pass 0")
+    a = radio0.extra_state_attributes
+    assert 60 < radio0.native_value < 800 and a["duration"] == radio0.native_value == a["end_unix"] - a["start_unix"]
+    assert a["start_compass"] in local_api.orbit.COMPASS and 0 <= a["max_elevation"] <= 90
+    v = visual0.extra_state_attributes
+    assert visual0.native_value >= 300 and v["quality"] in ("Low", "Moderate", "High") and v["pass_start_unix"] < v["pass_peak_unix"] < v["pass_end_unix"]
+    starts = [e.extra_state_attributes["start_unix"] for e in entities if type(e).__name__ == "PassSensor" and e._kind == "Radio"]
+    assert starts == sorted(starts), "pass 0 must be the soonest"
+    print("ISS radio pass 0:   ", a["start"], "for", radio0.native_value, "s, peak", a["max_elevation"], a["start_compass"], "->", a["end_compass"])
+    print("ISS visual pass 0:  ", v["pass_start"], "visible", visual0.native_value, "s, quality", v["quality"])
+    tracker = next(e for e in entities if type(e).__name__ == "SatelliteTracker")
+    assert -52 < tracker.latitude < 52 and 350 < tracker.extra_state_attributes["altitude_km"] < 460
+    print("ISS tracker:         lat %.2f lon %.2f, %s" % (tracker.latitude, tracker.longitude, tracker.extra_state_attributes))
+
+    # the warning: off now, on when a high pass is under ten minutes away, off once it starts
+    warning = next(e for e in entities if e._attr_name == "ISS (ZARYA) 10 Minute Radio Pass Warning")
+    coordinator = hass.data[DOMAIN][iss.entry_id]["coordinator"]
+    now = time.time()
+    coordinator.data["radio_passes"] = [{"startUTC": now - 60, "endUTC": now + 300, "maxEl": 80.0},      # in progress
+                                        {"startUTC": now + 400, "endUTC": now + 900, "maxEl": 50.0}]     # 6.7 min away
+    assert warning.is_on and warning.extra_state_attributes["next_pass_max_elevation"] == 50.0
+    coordinator.data["radio_passes"][1]["maxEl"] = 30.0                                                  # too low
+    assert not warning.is_on
+    coordinator.data["radio_passes"][1].update(maxEl=50.0, startUTC=now + 700)                           # too far off
+    assert not warning.is_on
+    coordinator.data["radio_passes"] = []
+    assert not warning.is_on and warning.extra_state_attributes == {}
+    await warning.async_added_to_hass()
+    warning._async_tick(None)
+    assert warning.writes == 1
+    print("10-minute warning logic: ok")
+
+    # ---- the same satellite from a second place gets its own, different entities -------------
+    melbourne = FakeEntry(second_place["data"])
+    assert await integration.async_setup_entry(hass, melbourne)
+    melbourne_entities = await add_entities_for(hass, melbourne)
+    assert not {e._attr_unique_id for e in entities} & {e._attr_unique_id for e in melbourne_entities}
+    assert melbourne_entities[0]._attr_device_info["identifiers"] != entities[0]._attr_device_info["identifiers"]
+    here = next(e for e in melbourne_entities if "Radio Pass 0" in e._attr_name).extra_state_attributes
+    assert here != a
+    assert CELESTRAK_CALLS.count("25544") == 1, "one satellite, two places: still fetched only once"
+    print("same satellite, second place: separate entities, one download")
+
+    # ---- high orbits ------------------------------------------------------------------------
+    geo = FakeEntry(one_match["data"])
+    assert await integration.async_setup_entry(hass, geo)
+    geo_entities = await add_entities_for(hass, geo)
+    geo_radio = next(e for e in geo_entities if e._attr_name == "Weather sat Radio Pass 0")
+    geo_track = next(e for e in geo_entities if type(e).__name__ == "SatelliteTracker").extra_state_attributes
+    assert geo_radio.native_value > 9 * 86400, "a geostationary satellite is one continuous pass"
+    assert next(e for e in geo_entities if e._attr_name == "Weather sat Radio Pass 1").native_value is None
+    assert next(e for e in geo_entities if e._attr_name == "Weather sat Visual Pass 0").native_value is None
+    assert abs(geo_track["azimuth"] - 341.65) < 0.2 and abs(geo_track["elevation"] - 49.12) < 0.2, geo_track
+    assert not any(e.is_on for e in geo_entities if type(e).__name__ == "PassWarningSensor")
+    assert geo_radio.extra_state_attributes["start_unix"] <= time.time(), "an always-up pass must not start in the future"
+    print("geostationary:       one pass of %.0f days; point a dish at az %.2f, el %.2f" % (
+        geo_radio.native_value / 86400, geo_track["azimuth"], geo_track["elevation"]))
+
+    gps = FakeEntry({"type": "satellite", "name": "GPS", "satellite": 24876, **PLACE})
+    assert await integration.async_setup_entry(hass, gps)
+    gps_passes = [e.native_value for e in await add_entities_for(hass, gps)
+                  if type(e).__name__ == "PassSensor" and e._kind == "Radio" and e.native_value is not None]
+    assert all(1800 < d < 9 * 3600 for d in gps_passes), gps_passes
+    print("GPS passes last:    ", [round(d / 3600, 1) for d in gps_passes], "hours")
+
+    # ---- overhead sensor --------------------------------------------------------------------
+    flow_location = await run_flow(hass, [{"type": "location"}, {"name": "Home", **PLACE}])
+    assert flow_location["type"] == "create_entry" and flow_location["data"]["type"] == "location"
+    place = FakeEntry(flow_location["data"])
+    assert await integration.async_setup_entry(hass, place)
+    overhead = (await add_entities_for(hass, place))[0]
+    assert type(overhead).__name__ == "OverheadSensor" and overhead.native_value >= 1      # Himawari is always up
+    assert "HIMAWARI-9" in overhead.extra_state_attributes.values()
+    print("overhead now:        %d of the tracked satellites" % overhead.native_value,
+          [v for k, v in overhead.extra_state_attributes.items() if k.endswith("_name")])
+
+    # ---- options screen ---------------------------------------------------------------------
+    for entry, expected in ((iss, {"scan_interval", "min_visibility", "min_elevation", "min_alert"}), (place, {"scan_interval", "radius"})):
+        options = config_flow.OptionsFlowHandler(entry)
+        form = await options.async_step_init()
+        assert {m.key for m in form["schema"]} == expected, form
+        saved = await options.async_step_init({"scan_interval": 120})
+        assert saved["type"] == "create_entry" and saved["data"] == {"scan_interval": 120}
+    assert await integration.async_unload_entry(hass, iss) and iss.entry_id not in hass.data[DOMAIN]
+    print("options and unload:  ok")
+
+    # ---- CelesTrak is asked rarely ----------------------------------------------------------
+    store = local_api.async_get_tle_store(hass)
+    counted = len(CELESTRAK_CALLS)
+    await store.async_get(25544)
+    assert len(CELESTRAK_CALLS) == counted, "fresh data must come from the cache"
+    store._data["25544"]["fetched"] -= 13 * 3600           # now older than 12 hours
+    FakeSession.offline = True
+    await store.async_get(25544)                           # refresh fails: old data still used
+    await store.async_get(25544)                           # ...and no second attempt for an hour
+    assert CELESTRAK_CALLS[counted:] == ["25544"], CELESTRAK_CALLS[counted:]
+    FakeSession.offline = False
+    store._data["25544"]["tried"] -= 2 * 3600
+    await store.async_get(25544)
+    assert CELESTRAK_CALLS[counted:] == ["25544", "25544"] and time.time() - store._data["25544"]["fetched"] < 5
+    assert set(FakeStore.saved[DOMAIN + "_tle"]) == {"25544", "57166", "41836", "24876"}, "only added satellites are saved"
+    fresh_hass = FakeHass()                                # as after a restart
+    counted = len(CELESTRAK_CALLS)
+    await local_api.async_get_tle_store(fresh_hass).async_get(57166)
+    assert len(CELESTRAK_CALLS) == counted, "after a restart the saved data is used"
+    print("CelesTrak requests in this whole run:", len(CELESTRAK_CALLS), CELESTRAK_CALLS)
+    print("\nALL OFFLINE TESTS PASSED")
+
+
+asyncio.run(main())
+
+# every source file must compile and every JSON file must parse
+import py_compile  # noqa: E402
+
+root = os.path.join(HERE, "..", "custom_components", "satellitetracker_local")
+for name in os.listdir(root):
+    if name.endswith(".py"):
+        py_compile.compile(os.path.join(root, name), doraise=True)
+for name in ("strings.json", "translations/en.json", "manifest.json"):
+    json.load(open(os.path.join(root, name), encoding="utf-8"))
+strings = json.load(open(os.path.join(root, "strings.json"), encoding="utf-8"))
+assert strings == json.load(open(os.path.join(root, "translations", "en.json"), encoding="utf-8"))
+print("all files compile; JSON files parse; strings.json and translations/en.json are identical")

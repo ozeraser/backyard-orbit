@@ -1,66 +1,88 @@
-# Home Assistant Custom Component Tracking Satellites
+# Satellite Tracker Local
 
-<a target="_blank" href="https://www.buymeacoffee.com/djtimca"><img src="https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png" alt="Buy me a coffee" style="height: 41px !important;width: 174px !important;box-shadow: 0px 3px 2px 0px rgba(190, 190, 190, 0.5) !important;-webkit-box-shadow: 0px 3px 2px 0px rgba(190, 190, 190, 0.5) !important;"></a> [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)](https://github.com/custom-components/hacs)
+A Home Assistant integration that tells you when satellites pass over you and where they are
+right now. Everything is calculated on your own Home Assistant: there is no account, no API key
+and no request limit.
 
-Using the N2YO API, this Home Assistant integration provides visible satellite passes (general) and to add specific satellites for monitoring.
+- **Pass predictions** for any satellite: rise time, peak height, set time and compass directions.
+- **Visible passes**: the ones you could actually see, when the satellite is sunlit and your sky is dark.
+- **A 10-minute warning** before a good pass, for automations.
+- **A map tracker** showing the point on the ground below the satellite.
+- **Low and high orbits**: the ISS and weather satellites, and also GPS and geostationary satellites.
 
-You will need to register for an API Key at <https://n2yo.com/api/>.
+## How it works
 
-## Installation
+Satellite operators and trackers publish each satellite's orbit as a short block of numbers
+called a TLE. This integration downloads those from [CelesTrak](https://celestrak.org), saves
+them, and refreshes each one at most twice a day. All the rest is maths done locally, using the
+standard SGP4 orbit model.
 
-To install this integration you will need to add <https://github.com/djtimca/hasatellitetracker> as a custom repository in HACS.
+The only thing sent to the internet is the catalogue number or name of a satellite you add.
+Your location never leaves your Home Assistant.
 
-Once installed you will be able to install the integration from the HACS integrations page.
+## Installing
 
-Restart your Home Assistant to complete the installation.
+1. In HACS, add this repository as a custom repository of type *Integration*, install
+   **Satellite Tracker Local**, and restart Home Assistant.
+   (Or copy `custom_components/satellitetracker_local` into your `config/custom_components` folder.)
+2. Go to **Settings -> Devices & services -> Add integration** and choose **Satellite Tracker Local**.
 
-## Configuration
+## Adding a satellite
 
-Go to Configuration -> Integrations and click the plus sign to add a Satellite Tracker integration. Search for Satellite Tracker (N2YO) and click add.
+Type part of its name (`ISS`, `Meteor`, `Himawari`) or its NORAD catalogue number
+(`25544` is the ISS). If several satellites match, you pick one from a list. The location is
+pre-filled with your Home Assistant home location; change it to watch from somewhere else.
+You can add the same satellite again for a second location.
 
-You will first need to enter your API key.
+Each satellite gets:
 
-Second you will choose the type of integration you want to install:
+| Entity | What it shows |
+|---|---|
+| `Radio Pass 0` to `4` | The next five passes above the horizon. Value: seconds above the horizon. Attributes: start, peak and end times, peak height, directions. |
+| `Visual Pass 0` to `4` | The next five passes visible by eye. Value: seconds visible. |
+| `10 Minute Radio Pass Warning`, `10 Minute Visual Pass Warning` | On for the ten minutes before a pass that peaks above your alert height. |
+| Device tracker | The point on the ground below the satellite, plus its height and the direction to look. |
 
-### Location
+Pass 0 is always the soonest.
 
-A location integration will add a single sensor which will show you the number of satellites which are currently overhead, and in the attributes will list the satellites and their current positions.
+### Geostationary satellites
 
-If you select this option, on the next page you will enter:
-
-- The name of the location you are tracking (default: the name of your Home Assistant instance)
-- The category of satellites you want to track (default: all)
-- The latitude of the location you want to track above (default: your Home Assistant latitude)
-- The longitude of the location you want to track above (default: your Home Assistant longitude)
-- The elevation of the location you want to track above (default: your Home Assistant elevation)
-
-### Satellite
-
-A satellite integration will add 5 sensors for the next visible passes and a device tracker sensor to allow you to plot the current location of a specific satellite on your map.
-
-If you select this option, on the next page you will enter:
-
-- The name of the satellite you want to track (default: International Space Station (ISS))
-- The NORAD ID (from n2yo.com) you want to track (default: 25544 for the ISS)
-- The latitude for visible pass tracking (default: Your Home Assistant latitude)
-- The longitude for visible pass tracking (default: Your Home Assistant longitude)
-- The elevation for visible pass tracking (default: Your Home Assistant elevation)
+A geostationary satellite never rises or sets. It appears as one continuous pass, and the
+device tracker's `azimuth` and `elevation` attributes give the fixed direction to point a dish.
+It has no visible passes.
 
 ## Options
 
-One you have set up an instance of the integration you also have additional options which can be configured by clicking "Options" on the integration.
+Press the cog on an entry to change:
 
-### Location Integrations
+- **Refresh interval** (default 60 seconds). Refreshing is cheap because nothing is downloaded.
+- **Shortest visible pass to list** (default 300 seconds).
+- **Lowest peak height for a radio pass** (default 0 degrees).
+- **Lowest peak height that triggers the 10-minute warning** (default 45 degrees).
 
-- You can set the update interval in seconds for polling.
-- You can specify the radius (degrees) for tracking satellites above (default 90).
+## Overhead sensor
 
-### Satellite Integrations
+Choosing "Tracked satellites overhead" when adding an entry creates a sensor that counts how many
+of the satellites *you have added* are above a place right now. It does not know about
+satellites you have not added.
 
-- You can set the update interval in seconds for polling.
-- You can specify the minimum number of seconds you want to have for a visible pass.
+## Accuracy
 
-# Important Note
+Checked against three independent sources:
 
-The N2YO API is rate limited to 1000 transactions per hour. Adding a large number of integrations or setting your polling / update interval too low may result in your API key from being suspended or banned.
+- the reference `sgp4` library, on the standard set of 33 awkward test orbits: positions agree
+  to better than a millimetre;
+- N2YO.com and the PREDICT program, on nine satellites over three days: pass start times agree
+  within a few seconds and peak heights within a hundredth of a degree of N2YO.
 
+Predictions are only as good as the orbit data, which drifts as it ages. That is why it is
+refreshed twice a day. If CelesTrak cannot be reached, the saved data keeps being used.
+
+## Credits
+
+Based on [Satellite Tracker (N2YO)](https://github.com/djtimca/hasatellitetracker) by
+@djtimca, whose entities and attribute names this integration keeps. The orbit maths follows
+the reference SGP4 model as translated in [python-sgp4](https://github.com/brandon-rhodes/python-sgp4)
+by Brandon Rhodes. See `NOTICE` and `THIRD_PARTY_NOTICES.md`.
+
+Licensed under the Apache License 2.0.

@@ -1,0 +1,14 @@
+{
+  "domain": "satellitetracker_local",
+  "name": "Satellite Tracker Local",
+  "codeowners": [
+    "@ozeraser"
+  ],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/ozeraser/satellite-tracker-local",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/ozeraser/satellite-tracker-local/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}

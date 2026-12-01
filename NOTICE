@@ -1,0 +1,9 @@
+Satellite Tracker Local
+Copyright 2026 the Satellite Tracker Local contributors
+
+This integration is based on "Satellite Tracker (N2YO)" by Tim Empringham (@djtimca),
+https://github.com/djtimca/hasatellitetracker, licensed under the Apache License, Version 2.0.
+The entities (pass sensors, 10-minute warnings and map tracker) and their attribute names come
+from that project. The N2YO web-service client was replaced with local calculation.
+
+See THIRD_PARTY_NOTICES.md for the licence of the orbit model this project's maths follows.

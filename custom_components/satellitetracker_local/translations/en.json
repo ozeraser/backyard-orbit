@@ -1,0 +1,64 @@
+{
+  "title": "Satellite Tracker Local",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Satellite Tracker Local",
+        "description": "Passes and positions are calculated on this machine from free CelesTrak orbit data. No account or key is needed.",
+        "data": {
+          "type": "What would you like to add?"
+        }
+      },
+      "satellite": {
+        "title": "Which satellite?",
+        "description": "Type part of the satellite's name (for example ISS, Meteor or Himawari) or its NORAD catalogue number (25544 is the ISS). If several match you can pick from a list. The location decides when it rises and sets for you.",
+        "data": {
+          "query": "Satellite name or catalogue number",
+          "name": "Your own name for it (optional)",
+          "latitude": "Your latitude",
+          "longitude": "Your longitude",
+          "elevation": "Your height above sea level (m)"
+        }
+      },
+      "pick": {
+        "title": "Several satellites match",
+        "data": {
+          "satellite": "Choose one"
+        }
+      },
+      "location": {
+        "title": "Overhead sensor",
+        "description": "Counts how many of the satellites you have added here are above this place right now.",
+        "data": {
+          "name": "Name for this place",
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "elevation": "Height above sea level (m)"
+        }
+      }
+    },
+    "error": {
+      "satellite_not_found": "CelesTrak knows no satellite with that name or number.",
+      "too_many_matches": "Too many satellites match that name. Type more of it, or use the catalogue number.",
+      "cannot_connect": "Can't reach CelesTrak to fetch the satellite's orbit data.",
+      "unknown": "Something unexpected went wrong. The Home Assistant log has the details."
+    },
+    "abort": {
+      "already_configured": "That is already set up for this location."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Satellite Tracker Local options",
+        "data": {
+          "scan_interval": "Refresh interval (seconds)",
+          "radius": "How far from straight up counts as overhead (degrees; 90 = anywhere above the horizon)",
+          "min_visibility": "Shortest visible pass to list (seconds)",
+          "min_elevation": "Lowest peak height for a radio pass (degrees)",
+          "min_alert": "Lowest peak height that triggers the 10-minute warning (degrees)"
+        }
+      }
+    }
+  }
+}
