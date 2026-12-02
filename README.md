@@ -94,6 +94,10 @@ station and Hubble are built in. For any other satellite, enter one under Option
 listed as "intrinsic brightness" on [Heavens-Above](https://www.heavens-above.com). Without a
 figure there is no `magnitude` attribute.
 
+Lists of these figures come in two flavours. Heavens-Above gives the brightness of a *half lit*
+satellite, which is what this integration expects. Mike McCants' Quicksat file, and Stellarium
+which uses it, give the brightness of a *fully lit* one: add 0.75 to those before entering them.
+
 Treat it as a guide, good to about one magnitude: satellites are not matt balls, and their
 panels can glint or hide.
 
@@ -106,6 +110,11 @@ Press the cog on an entry to change:
 - **Lowest peak height for a radio pass** (default 0 degrees).
 - **Lowest peak height that triggers the 10-minute warning** (default 45 degrees).
 - **Brightness figure** (empty by default): the satellite's standard magnitude, for the brightness estimate.
+
+## Example dashboard
+
+`examples/dashboard` has a ready-made dashboard view with sky charts for each pass. See the
+README in that folder.
 
 ## Overhead sensor
 
