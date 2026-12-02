@@ -30,6 +30,7 @@ from .const import (
     CONF_MIN_ELEVATION,
     CONF_MIN_VISIBILITY,
     CONF_SATELLITE,
+    CONF_STANDARD_MAGNITUDE,
     DEFAULT_MIN_ALERT,
     DEFAULT_MIN_ELEVATION,
     DEFAULT_MIN_VISIBILITY,
@@ -227,5 +228,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             schema[vol.Optional(
                 CONF_MIN_ALERT,
                 default=options.get(CONF_MIN_ALERT, DEFAULT_MIN_ALERT))] = int
+            # Optional, with no default: left empty, the key is simply absent from the options.
+            schema[vol.Optional(
+                CONF_STANDARD_MAGNITUDE,
+                description={"suggested_value": options.get(CONF_STANDARD_MAGNITUDE)})] = vol.Coerce(float)
 
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema))

@@ -61,8 +61,8 @@ Each satellite gets:
 
 | Entity | What it shows |
 |---|---|
-| `Radio Pass 0` to `4` | The next five passes above the horizon. Value: seconds above the horizon. Attributes: start, peak and end times, peak height, directions. |
-| `Visual Pass 0` to `4` | The next five passes visible by eye. Value: seconds visible. |
+| `Radio Pass 0` to `4` | The next five passes above the horizon. Value: seconds above the horizon. Attributes: start, peak and end times, peak height, directions, and how high the Sun is at the peak. |
+| `Visual Pass 0` to `4` | The next five passes visible by eye. Value: seconds visible. Attributes include an estimated brightness when the satellite's brightness figure is known. |
 | `10 Minute Radio Pass Warning`, `10 Minute Visual Pass Warning` | On for the ten minutes before a pass that peaks above your alert height. |
 | Device tracker | The point on the ground below the satellite, plus its height and the direction to look. |
 
@@ -74,6 +74,29 @@ A geostationary satellite never rises or sets. It appears as one continuous pass
 device tracker's `azimuth` and `elevation` attributes give the fixed direction to point a dish.
 It has no visible passes.
 
+### Day or night: `sun_elevation`
+
+Each radio pass has a `sun_elevation` attribute: how high the Sun is, in degrees, at the peak of
+the pass. The radio signal is the same by day and by night, so this does not change the pass
+times. It matters for weather satellites, whose visible-light pictures come out black when the
+ground below is dark. Below 0 is night.
+
+### How bright: `magnitude`
+
+A visual pass can have a `magnitude` attribute: the brightest the satellite gets during the
+pass. Magnitudes run backwards: smaller is brighter. The brightest stars are about 0, the
+faintest you can see from a dark place about 6, and a good ISS pass is about -3.
+
+The estimate uses the distance and how much of the satellite's sunlit side faces you. It also
+needs to know how big and shiny the satellite is, its *standard magnitude* (brightness at
+1000 km, half lit), which is not part of the orbit data. Figures for the ISS, the Chinese space
+station and Hubble are built in. For any other satellite, enter one under Options; many are
+listed as "intrinsic brightness" on [Heavens-Above](https://www.heavens-above.com). Without a
+figure there is no `magnitude` attribute.
+
+Treat it as a guide, good to about one magnitude: satellites are not matt balls, and their
+panels can glint or hide.
+
 ## Options
 
 Press the cog on an entry to change:
@@ -82,6 +105,7 @@ Press the cog on an entry to change:
 - **Shortest visible pass to list** (default 300 seconds).
 - **Lowest peak height for a radio pass** (default 0 degrees).
 - **Lowest peak height that triggers the 10-minute warning** (default 45 degrees).
+- **Brightness figure** (empty by default): the satellite's standard magnitude, for the brightness estimate.
 
 ## Overhead sensor
 

@@ -181,8 +181,8 @@ class CoordinatorEntity:
 class Marker:
     """Stand-in for voluptuous Required/Optional: just remembers the field name and default."""
 
-    def __init__(self, key, default=None):
-        self.key, self.default = key, default
+    def __init__(self, key, default=None, description=None):
+        self.key, self.default, self.description = key, default, description
 
     def __hash__(self):
         return hash(self.key)
@@ -306,12 +306,15 @@ async def main():
     a = radio0.extra_state_attributes
     assert 60 < radio0.native_value < 800 and a["duration"] == radio0.native_value == a["end_unix"] - a["start_unix"]
     assert a["start_compass"] in local_api.orbit.COMPASS and 0 <= a["max_elevation"] <= 90
+    assert -90 <= a["sun_elevation"] <= 90
     v = visual0.extra_state_attributes
     assert visual0.native_value >= 300 and v["quality"] in ("Low", "Moderate", "High") and v["pass_start_unix"] < v["pass_peak_unix"] < v["pass_end_unix"]
     starts = [e.extra_state_attributes["start_unix"] for e in entities if type(e).__name__ == "PassSensor" and e._kind == "Radio"]
     assert starts == sorted(starts), "pass 0 must be the soonest"
     print("ISS radio pass 0:   ", a["start"], "for", radio0.native_value, "s, peak", a["max_elevation"], a["start_compass"], "->", a["end_compass"])
-    print("ISS visual pass 0:  ", v["pass_start"], "visible", visual0.native_value, "s, quality", v["quality"])
+    assert -6 < v["magnitude"] < 3, "the ISS has a built-in brightness figure"
+    print("ISS visual pass 0:  ", v["pass_start"], "visible", visual0.native_value, "s, quality", v["quality"],
+          "magnitude", v["magnitude"])
     tracker = next(e for e in entities if type(e).__name__ == "SatelliteTracker")
     assert -52 < tracker.latitude < 52 and 350 < tracker.extra_state_attributes["altitude_km"] < 460
     print("ISS tracker:         lat %.2f lon %.2f, %s" % (tracker.latitude, tracker.longitude, tracker.extra_state_attributes))
@@ -344,6 +347,29 @@ async def main():
     assert here != a
     assert CELESTRAK_CALLS.count("25544") == 1, "one satellite, two places: still fetched only once"
     print("same satellite, second place: separate entities, one download")
+
+    # ---- day or night, and brightness --------------------------------------------------------
+    orbit = local_api.orbit
+    sydney = orbit.Observer(PLACE["latitude"], PLACE["longitude"], PLACE["elevation"])
+    noon, midnight = 1796090400.0, 1796133600.0        # 02:00 and 14:00 UTC = 1 pm and 1 am in Sydney
+    assert orbit.sun_elevation(sydney, noon) > 60 and orbit.sun_elevation(sydney, midnight) < -25
+    # the definition: at 1000 km and half lit, a satellite shows exactly its standard magnitude
+    assert abs(orbit.apparent_magnitude(-1.8, 1000.0, 90.0) - -1.8) < 1e-9
+    assert abs(orbit.apparent_magnitude(2.0, 10000.0, 90.0) - 7.0) < 1e-9          # ten times further: 5 fainter
+    assert orbit.apparent_magnitude(0.0, 1000.0, 0.0) < 0.0 < orbit.apparent_magnitude(0.0, 1000.0, 150.0)
+    assert orbit.apparent_magnitude(0.0, 1000.0, 180.0) == float("inf")
+    # a satellite with no known brightness figure has no magnitude, until the user supplies one
+    meteor = FakeEntry(picked["data"])
+    assert await integration.async_setup_entry(hass, meteor)
+    seen = [e.extra_state_attributes for e in await add_entities_for(hass, meteor)
+            if type(e).__name__ == "PassSensor" and e._kind == "Visual" and e.native_value is not None]
+    assert seen and not any("magnitude" in attributes for attributes in seen)
+    meteor_own = FakeEntry(picked["data"], {"standard_magnitude": 4.0})
+    assert await integration.async_setup_entry(hass, meteor_own)
+    seen_own = [e.extra_state_attributes for e in await add_entities_for(hass, meteor_own)
+                if type(e).__name__ == "PassSensor" and e._kind == "Visual" and e.native_value is not None]
+    assert len(seen_own) == len(seen) and all(0 < attributes["magnitude"] < 9 for attributes in seen_own)
+    print("day/night and brightness: Meteor magnitudes with a figure of 4.0:", [a["magnitude"] for a in seen_own])
 
     # ---- high orbits ------------------------------------------------------------------------
     geo = FakeEntry(one_match["data"])
@@ -379,7 +405,7 @@ async def main():
           [v for k, v in overhead.extra_state_attributes.items() if k.endswith("_name")])
 
     # ---- options screen ---------------------------------------------------------------------
-    for entry, expected in ((iss, {"scan_interval", "min_visibility", "min_elevation", "min_alert"}), (place, {"scan_interval", "radius"})):
+    for entry, expected in ((iss, {"scan_interval", "min_visibility", "min_elevation", "min_alert", "standard_magnitude"}), (place, {"scan_interval", "radius"})):
         options = config_flow.OptionsFlowHandler(entry)
         form = await options.async_step_init()
         assert {m.key for m in form["schema"]} == expected, form

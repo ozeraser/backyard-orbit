@@ -876,12 +876,17 @@ def sun_eci(unix: float) -> tuple[float, float, float]:
     return (r * math.cos(lam), r * math.cos(tilt) * math.sin(lam), r * math.sin(tilt) * math.sin(lam))
 
 
-def sun_elevation(observer: Observer, unix: float) -> float:
-    """How high the Sun is for the observer, in degrees (negative = below the horizon)."""
+def sun_ecef(unix: float) -> tuple[float, float, float]:
+    """Sun's position in km in the frame that turns with the Earth (the one Observer uses)."""
     x, y, z = sun_eci(unix)
     g = gmst(unix)
     c, s = math.cos(g), math.sin(g)
-    return observer.look((c * x + s * y, -s * x + c * y, z))[1]
+    return (c * x + s * y, -s * x + c * y, z)
+
+
+def sun_elevation(observer: Observer, unix: float) -> float:
+    """How high the Sun is for the observer, in degrees (negative = below the horizon)."""
+    return observer.look(sun_ecef(unix))[1]
 
 
 def is_sunlit(sat: Satellite, unix: float) -> bool:
@@ -903,6 +908,65 @@ def is_sunlit(sat: Satellite, unix: float) -> bool:
     # on the night side: lit only if far enough off the Earth-Sun line to clear the shadow
     px, py, pz = rx - toward_sun * ux, ry - toward_sun * uy, rz - toward_sun * uz
     return math.sqrt(px * px + py * py + pz * pz) > _A84
+
+
+# =============================================================================================
+#  Brightness: how bright does a sunlit satellite look?
+# =============================================================================================
+#
+# Brightness is given as a magnitude, the astronomers' scale where SMALLER means BRIGHTER:
+# the brightest stars are about 0, the faintest the eye can see about 6, Venus about -4.
+#
+# How bright a satellite looks depends on three things:
+#   1. how far away it is                     (calculated here)
+#   2. how much of its sunlit side faces you  (calculated here, from the "phase angle")
+#   3. how big and shiny it is                (NOT in the orbit data: it has to be looked up)
+#
+# Number 3 is the satellite's "standard magnitude": how bright it looks from 1000 km away when
+# half of it is lit. The table below holds the few that are built in; the figures are the
+# "intrinsic brightness" listed by Heavens-Above (heavens-above.com, read December 2026).
+# For any other satellite the user can type a figure in on the options screen.
+STANDARD_MAGNITUDES = {
+    25544: -1.8,    # International Space Station
+    48274: 0.0,     # Chinese space station (Tianhe)
+    20580: 2.2,     # Hubble Space Telescope
+}
+
+
+def phase_angle(sat: Satellite, observer: Observer, unix: float) -> float:
+    """The angle at the satellite between the Sun and the observer, in degrees.
+
+    0 means the Sun is right behind you, so you see the satellite's fully lit face (like a full
+    moon). 90 means you see it half lit. Near 180 it is between you and the Sun and you see
+    almost only its dark side.
+    """
+    sat_pos = sat.ecef(unix)
+    sun_pos = sun_ecef(unix)
+    to_sun = [sun_pos[i] - sat_pos[i] for i in range(3)]
+    to_observer = [observer.pos[i] - sat_pos[i] for i in range(3)]
+    dot = sum(a * b for a, b in zip(to_sun, to_observer))
+    lengths = math.sqrt(sum(a * a for a in to_sun)) * math.sqrt(sum(b * b for b in to_observer))
+    return math.acos(max(-1.0, min(1.0, dot / lengths))) / DEG
+
+
+def apparent_magnitude(standard_magnitude: float, range_km: float, phase_degrees: float) -> float:
+    """How bright the satellite looks, as a magnitude (smaller = brighter).
+
+    The satellite is treated as a matt white ball. That is the usual simple model; real
+    satellites have flat panels that can glint or hide, so expect to be out by a magnitude
+    either way.
+
+        distance:  five magnitudes fainter for every ten times further away
+        phase:     a matt ball reflects  sin(p) + (pi - p) * cos(p)  towards you, which is
+                   1 when half lit (p = 90 degrees) and pi when fully lit (p = 0)
+
+    Both terms are zero at 1000 km and half lit, where the answer is the standard magnitude.
+    """
+    p = phase_degrees * DEG
+    lit_share = math.sin(p) + (math.pi - p) * math.cos(p)
+    if lit_share < 1e-9:
+        return float("inf")                           # only the dark side faces the observer
+    return standard_magnitude + 5.0 * math.log10(range_km / 1000.0) - 2.5 * math.log10(lit_share)
 
 
 # =============================================================================================
@@ -1006,11 +1070,18 @@ def find_passes(sat: Satellite, observer: Observer, start: float, days: float,
 
 
 def radio_pass(sat: Satellite, observer: Observer, p: Pass) -> dict:
-    """One pass in the field layout N2YO uses for its "radio passes"."""
+    """One pass in the field layout N2YO uses for its "radio passes", plus one extra: "sunEl".
+
+    "sunEl" is how high the Sun is for the observer at the peak of the pass, in degrees. The
+    radio signal is the same by day and by night, so it plays no part in the timing. It is there
+    for satellites that take pictures in visible light (weather satellites): when the Sun is
+    below the horizon the ground under the satellite is dark and those pictures come out black.
+    """
     start_az = observer.look(sat.ecef(p.start))[0]
     peak_az = observer.look(sat.ecef(p.peak))[0]
     end_az = observer.look(sat.ecef(p.end))[0]
     return {
+        "sunEl": round(sun_elevation(observer, p.peak), 1),
         # The start is rounded down, never up: a satellite that is already above the horizon must
         # not be reported as starting a fraction of a second in the future.
         "startAz": round(start_az, 2), "startAzCompass": compass(start_az), "startUTC": int(math.floor(p.start)),
@@ -1028,11 +1099,15 @@ VISUAL_MIN_PEAK = 10.0
 
 
 def visual_pass(sat: Satellite, observer: Observer, p: Pass, sun_limit: float = VISUAL_SUN_LIMIT,
-                min_peak: float = VISUAL_MIN_PEAK, step: float = 5.0) -> dict | None:
+                min_peak: float = VISUAL_MIN_PEAK, step: float = 5.0,
+                standard_magnitude: float | None = None) -> dict | None:
     """The pass in N2YO's "visual passes" layout, or None if it does not count as visible.
 
     Visible means: satellite above the horizon and in sunlight, while the Sun is below
     `sun_limit` degrees for the observer. `duration` is the visible time in seconds.
+
+    "mag" is the brightest the satellite gets while visible (a magnitude, smaller = brighter).
+    It needs the satellite's `standard_magnitude`; without one "mag" is None.
 
     High satellites (GPS, geostationary) are too far away to see with the naked eye, and N2YO
     lists no visual passes for them either, so they always return None.
@@ -1041,19 +1116,25 @@ def visual_pass(sat: Satellite, observer: Observer, p: Pass, sun_limit: float = 
         return None
     first_visible = None
     visible_samples = 0      # counted, not first-to-last: a satellite skimming the shadow's
-    t = p.start              # edge can dip in and out of sunlight during one pass
+    brightest = None         # edge can dip in and out of sunlight during one pass
+    t = p.start
     while t <= p.end:
         if sun_elevation(observer, t) < sun_limit and is_sunlit(sat, t):
             if first_visible is None:
                 first_visible = t
             visible_samples += 1
+            if standard_magnitude is not None:
+                distance = observer.look(sat.ecef(t))[2]
+                now = apparent_magnitude(standard_magnitude, distance, phase_angle(sat, observer, t))
+                if brightest is None or now < brightest:
+                    brightest = now
         t += step
     if first_visible is None:
         return None
     data = radio_pass(sat, observer, p)
     data["startEl"] = round(max(observer.elevation(sat, p.start), 0.0), 2)
     data["endEl"] = round(max(observer.elevation(sat, p.end), 0.0), 2)
-    data["mag"] = None                                # brightness: not calculated
+    data["mag"] = None if brightest is None or math.isinf(brightest) else round(brightest, 1)
     data["duration"] = int(round(visible_samples * step))
     data["startVisibility"] = int(round(first_visible))
     return data

@@ -35,6 +35,7 @@ from .const import (
     CONF_MIN_ELEVATION,
     CONF_MIN_VISIBILITY,
     CONF_SATELLITE,
+    CONF_STANDARD_MAGNITUDE,
     COORDINATOR,
     DEFAULT_MIN_ELEVATION,
     DEFAULT_MIN_VISIBILITY,
@@ -64,6 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         latitude=conf[CONF_LATITUDE],
         longitude=conf[CONF_LONGITUDE],
         altitude=conf[CONF_ELEVATION],
+        standard_magnitude=options.get(CONF_STANDARD_MAGNITUDE),
     )
     interval = options.get(CONF_SCAN_INTERVAL, DEFAULT_POLLING_INTERVAL)
 

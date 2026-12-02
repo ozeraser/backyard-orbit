@@ -17,6 +17,7 @@ CONF_SATELLITE = "satellite"     # NORAD catalogue number
 CONF_MIN_VISIBILITY = "min_visibility"   # shortest visible pass worth listing, seconds
 CONF_MIN_ELEVATION = "min_elevation"     # lowest peak height for a radio pass, degrees
 CONF_MIN_ALERT = "min_alert"             # lowest peak height that triggers the 10-minute warning
+CONF_STANDARD_MAGNITUDE = "standard_magnitude"   # how bright the satellite is; see orbit.py
 
 DEFAULT_POLLING_INTERVAL = 60    # seconds; refreshing is cheap because nothing is fetched
 DEFAULT_MIN_VISIBILITY = 300

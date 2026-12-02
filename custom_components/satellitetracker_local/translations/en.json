@@ -56,7 +56,8 @@
           "radius": "How far from straight up counts as overhead (degrees; 90 = anywhere above the horizon)",
           "min_visibility": "Shortest visible pass to list (seconds)",
           "min_elevation": "Lowest peak height for a radio pass (degrees)",
-          "min_alert": "Lowest peak height that triggers the 10-minute warning (degrees)"
+          "min_alert": "Lowest peak height that triggers the 10-minute warning (degrees)",
+          "standard_magnitude": "Brightness figure (standard magnitude at 1000 km, half lit; leave empty if unknown)"
         }
       }
     }

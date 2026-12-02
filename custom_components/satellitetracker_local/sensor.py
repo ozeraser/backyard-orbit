@@ -4,7 +4,11 @@ For each tracked satellite there are ten sensors:
     "<name> Visual Pass 0" ... "Visual Pass 4"   the next five passes you could see by eye
     "<name> Radio Pass 0"  ... "Radio Pass 4"    the next five passes above the horizon
 Pass 0 is the soonest. Each sensor's value is a length of time in seconds; the attributes hold
-the start and end times, the peak height and the compass directions.
+the start and end times, the peak height and the compass directions. Two extras:
+    radio passes have "sun_elevation": how high the Sun is at the peak of the pass (below 0 is
+        night, when a weather satellite's visible-light pictures come out black);
+    visual passes have "magnitude": the brightest the satellite gets (smaller = brighter), for
+        satellites whose brightness figure is known.
 """
 from __future__ import annotations
 
@@ -72,7 +76,7 @@ class PassSensor(CoordinatorEntity, SensorEntity):
 
         if self._kind == "Visual":
             peak = this_pass["maxEl"]
-            return {
+            attributes = {
                 "quality": "High" if peak > 65 else "Moderate" if peak > 45 else "Low",
                 "max_elevation": peak,
                 "pass_start": local_time_text(this_pass["startUTC"]),
@@ -84,6 +88,9 @@ class PassSensor(CoordinatorEntity, SensorEntity):
                 "start_compass": this_pass["startAzCompass"],
                 "end_compass": this_pass["endAzCompass"],
             }
+            if this_pass.get("mag") is not None:       # only when the brightness figure is known
+                attributes["magnitude"] = this_pass["mag"]
+            return attributes
 
         return {
             "start_compass": this_pass["startAzCompass"],
@@ -100,6 +107,7 @@ class PassSensor(CoordinatorEntity, SensorEntity):
             "start_unix": this_pass["startUTC"],
             "peak_unix": this_pass["maxUTC"],
             "end_unix": this_pass["endUTC"],
+            "sun_elevation": this_pass["sunEl"],
         }
 
 

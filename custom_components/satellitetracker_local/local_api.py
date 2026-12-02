@@ -166,19 +166,28 @@ def async_get_tle_store(hass: HomeAssistant) -> TLEStore:
     return data[DATA_TLE_STORE]
 
 
-def _compute_passes(sat: orbit.Satellite, observer: orbit.Observer, start: float, days: float) -> dict:
+def _compute_passes(sat: orbit.Satellite, observer: orbit.Observer, start: float, days: float,
+                    standard_magnitude: float | None) -> dict:
     """All passes for the coming days. Runs in a background thread; takes about 0.2 seconds."""
     passes = orbit.find_passes(sat, observer, start, days)
     radio = [orbit.radio_pass(sat, observer, p) for p in passes]
-    visual = [v for v in (orbit.visual_pass(sat, observer, p) for p in passes) if v is not None]
+    visual = [v for v in (orbit.visual_pass(sat, observer, p, standard_magnitude=standard_magnitude)
+                          for p in passes) if v is not None]
     return {"radio": radio, "visual": visual}
 
 
 class LocalSatelliteAPI:
-    """Positions and passes for one observer's location."""
+    """Positions and passes for one observer's location.
 
-    def __init__(self, hass: HomeAssistant, latitude: float, longitude: float, altitude: float) -> None:
+    `standard_magnitude` is the user's own brightness figure for the satellite this entry
+    tracks. Without one, the small built-in table in orbit.py is used; a satellite that is in
+    neither gets no brightness estimate.
+    """
+
+    def __init__(self, hass: HomeAssistant, latitude: float, longitude: float, altitude: float,
+                 standard_magnitude: float | None = None) -> None:
         self._hass = hass
+        self._standard_magnitude = standard_magnitude
         self._tle = async_get_tle_store(hass)
         self._observer = orbit.Observer(latitude, longitude, altitude or 0.0)
         self._passes: dict[int, dict] = {}             # catalogue number -> cached pass lists
@@ -208,7 +217,11 @@ class LocalSatelliteAPI:
         now = time.time()
         cached = self._passes.get(id)
         if cached is None or cached["epoch"] != sat.epoch or now - cached["computed"] > PASS_RECALC:
-            lists = await self._hass.async_add_executor_job(_compute_passes, sat, self._observer, now, PASS_DAYS)
+            brightness = self._standard_magnitude
+            if brightness is None:
+                brightness = orbit.STANDARD_MAGNITUDES.get(int(id))
+            lists = await self._hass.async_add_executor_job(
+                _compute_passes, sat, self._observer, now, PASS_DAYS, brightness)
             cached = self._passes[id] = {"epoch": sat.epoch, "computed": now, **lists}
         return cached
 
