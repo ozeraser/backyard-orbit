@@ -409,7 +409,7 @@ async def main():
     planet_form = await run_flow(hass, [{"type": "planet"}])
     assert planet_form["type"] == "form" and planet_form["step_id"] == "planet"
     planet_choices = [v for k, v in planet_form["schema"].items() if k.key == "planet"][0][1]
-    assert list(planet_choices.values()) == ["Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"]
+    assert list(planet_choices.values()) == ["Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto (I want to believe)"]
     added = await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", **PLACE}])
     assert added["type"] == "create_entry" and added["title"] == "Jupiter", added
     assert added["data"] == {"type": "planet", "name": "Jupiter", "planet": "jupiter", **PLACE}

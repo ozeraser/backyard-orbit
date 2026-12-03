@@ -94,6 +94,10 @@ ORBITS = {
                 Orbit(-0.00196176, -0.00004397, -0.00242939, 428.48202785, 0.40805281, 0.04240589)),
     "neptune": (Orbit(30.06992276, 0.00859048, 1.77004347, -55.12002969, 44.96476227, 131.78422574),
                 Orbit(0.00026291, 0.00005105, 0.00035372, 218.45945325, -0.32241464, -0.00508664)),
+    # Pluto is from the earlier edition of the same table (Standish 1992, valid 1800-2050); the
+    # current JPL page lists the eight planets only.
+    "pluto":   (Orbit(39.48211675, 0.24882730, 17.14001206, 238.92903833, 224.06891629, 110.30393684),
+                Orbit(-0.00031596, 0.00005170, 0.00004818, 145.20780515, -0.04062942, -0.01183482)),
 }
 
 # The planets that can be watched, in order from the Sun, with the names shown to the user.
@@ -105,6 +109,7 @@ PLANET_NAMES = {
     "saturn": "Saturn",
     "uranus": "Uranus",
     "neptune": "Neptune",
+    "pluto": "Pluto (I want to believe)",   # a dwarf planet since 2006; needs a big telescope
 }
 
 NAKED_EYE_LIMIT = 5.0          # magnitude of the faintest thing the eye picks out easily. A perfect
@@ -322,6 +327,8 @@ def magnitude(body: str, sun_distance_au: float, distance_au: float, phase_angle
         return -7.19 + distance_term
     if body == "neptune":
         return -6.87 + distance_term
+    if body == "pluto":
+        return -1.00 + distance_term
     raise KeyError(body)
 
 

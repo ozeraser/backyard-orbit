@@ -104,8 +104,8 @@ panels can glint or hide.
 
 ## Adding a planet
 
-Choose "A planet" when adding an entry, pick one of Mercury, Venus, Mars, Jupiter, Saturn, Uranus
-or Neptune, and say where you are watching from. Nothing is downloaded: the planets' orbits are
+Choose "A planet" when adding an entry, pick one of Mercury, Venus, Mars, Jupiter, Saturn, Uranus,
+Neptune or Pluto, and say where you are watching from. Nothing is downloaded: the planets' orbits are
 built in. Each planet gets five entities:
 
 | Entity | What it tells you |
@@ -124,7 +124,8 @@ Each viewing sensor's attributes say when and where to look:
 - `start`, `best`, `end`: local times (`best` is when the planet is highest), with `..._unix` twins for automations
 - `max_elevation`, and the compass direction and azimuth at the start, best time and end
 - `magnitude`: brightness, smaller = brighter (Venus about -4, Jupiter about -2, Saturn about 1)
-- `naked_eye`: false for Uranus and Neptune, which need binoculars or a telescope
+- `naked_eye`: false for Uranus and Neptune, which need binoculars or a telescope, and for Pluto, which
+  at magnitude 14 or so needs a large telescope and a dark sky
 - `sky`: `evening`, `morning` or `all night`
 - `elongation`: the angle between the planet and the Sun in the sky
 
@@ -177,7 +178,7 @@ Checked against three independent sources:
 Predictions are only as good as the orbit data, which drifts as it ages. That is why it is
 refreshed twice a day. If CelesTrak cannot be reached, the saved data keeps being used.
 
-Planets are checked against NASA JPL's Horizons service: seven planets at eleven moments between
+Planets are checked against NASA JPL's Horizons service: the seven planets and Pluto at eleven moments between
 2026 and 2046. Directions agree within 0.1 degree, which moves a rise or set time by less than a
 minute, and brightness within a quarter of a magnitude. The built-in orbits are JPL's approximate
 ones, meant for the years 1800 to 2050: good for finding a planet in the sky, not for aiming a

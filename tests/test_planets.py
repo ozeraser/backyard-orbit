@@ -90,7 +90,7 @@ def check_viewings() -> None:
         details = planets.viewing_details(name, sydney, viewings[0])
         assert details["duration"] == details["endUTC"] - details["startUTC"]
         assert details["startAzCompass"] in orbit.COMPASS and details["sky"] in ("evening", "morning", "all night")
-        assert details["nakedEye"] == (name not in ("uranus", "neptune"))
+        assert details["nakedEye"] == (name not in ("uranus", "neptune", "pluto"))
         print("%-8s next viewing lasts %5.1f h, highest %4.1f deg in the %s, magnitude %4.1f, %s sky" % (
             name, details["duration"] / 3600.0, details["maxEl"], details["bestAzCompass"],
             details["mag"], details["sky"]))
