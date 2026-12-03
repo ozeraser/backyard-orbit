@@ -1,4 +1,4 @@
-"""Satellite Tracker Local: satellite passes and positions, calculated on this machine.
+"""Backyard Orbit: satellite passes and positions, calculated on this machine.
 
 Based on the "Satellite Tracker (N2YO)" integration by @djtimca
 (https://github.com/djtimca/hasatellitetracker, Apache-2.0). That integration asks the N2YO.com

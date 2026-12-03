@@ -1,4 +1,4 @@
-"""Setup screens for Satellite Tracker Local.
+"""Setup screens for Backyard Orbit.
 
 Adding an entry:
     1. choose what to add: a satellite, a planet, or a "what is overhead" sensor for a place

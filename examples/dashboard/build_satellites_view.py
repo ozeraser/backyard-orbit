@@ -1,4 +1,4 @@
-"""Build the "Satellites" dashboard view: pass cards with sky charts, from Satellite Tracker Local.
+"""Build the "Satellites" dashboard view: pass cards with sky charts, from Backyard Orbit.
 
     python build_satellites_view.py > satellites-view.json
 

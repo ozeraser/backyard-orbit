@@ -1,7 +1,7 @@
-"""Constants for the Satellite Tracker Local integration."""
+"""Constants for the Backyard Orbit integration."""
 
 DOMAIN = "satellitetracker_local"
-MANUFACTURER = "Satellite Tracker Local"
+MANUFACTURER = "Backyard Orbit"
 
 # keys used in hass.data[DOMAIN][entry_id]
 COORDINATOR = "coordinator"

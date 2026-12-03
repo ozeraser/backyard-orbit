@@ -1,14 +1,14 @@
 {
   "domain": "satellitetracker_local",
-  "name": "Satellite Tracker Local",
+  "name": "Backyard Orbit",
   "codeowners": [
     "@ozeraser"
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/ozeraser/satellite-tracker-local",
+  "documentation": "https://github.com/ozeraser/backyard-orbit",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/ozeraser/satellite-tracker-local/issues",
+  "issue_tracker": "https://github.com/ozeraser/backyard-orbit/issues",
   "requirements": [],
-  "version": "1.3.0"
+  "version": "1.4.0"
 }

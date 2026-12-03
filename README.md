@@ -1,4 +1,10 @@
-# Satellite Tracker Local
+![Backyard Orbit: satellites and planets from your own backyard](docs/banner.png)
+
+# Backyard Orbit
+
+*Formerly "Satellite Tracker Local". The name changed in version 1.4.0; nothing else did. The folder is
+still `custom_components/satellitetracker_local` and your entities keep their IDs, so updating needs no
+changes on your side.*
 
 A Home Assistant integration that tells you when satellites pass over you and where they are
 right now. Everything is calculated on your own Home Assistant: there is no account, no API key
@@ -27,19 +33,19 @@ Your location never leaves your Home Assistant.
 
 1. Open **Marketplace** in the Home Assistant sidebar.
 2. Press **Add from link** (top right).
-3. Paste `https://github.com/ozeraser/satellite-tracker-local` and press **Add**.
-4. Search the Marketplace for **Satellite Tracker Local** and open it.
+3. Paste `https://github.com/ozeraser/backyard-orbit` and press **Add**.
+4. Search the Marketplace for **Backyard Orbit** and open it.
 5. Press **Install**, then confirm. It is ready straight away; no restart is needed.
 6. Press **Set up** to add your first satellite.
 
-To add more satellites later, go to **Settings -> Devices & services -> Satellite Tracker Local**
+To add more satellites later, go to **Settings -> Devices & services -> Backyard Orbit**
 and press **Add entry**.
 
 ### With HACS
 
 Add this repository as a custom repository of type *Integration*, install
-**Satellite Tracker Local**, and restart Home Assistant. Then go to
-**Settings -> Devices & services -> Add integration** and choose **Satellite Tracker Local**.
+**Backyard Orbit**, and restart Home Assistant. Then go to
+**Settings -> Devices & services -> Add integration** and choose **Backyard Orbit**.
 
 ### By hand
 
