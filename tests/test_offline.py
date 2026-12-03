@@ -404,8 +404,78 @@ async def main():
     print("overhead now:        %d of the tracked satellites" % overhead.native_value,
           [v for k, v in overhead.extra_state_attributes.items() if k.endswith("_name")])
 
+    # ---- a planet ---------------------------------------------------------------------------
+    calls_before = len(CELESTRAK_CALLS)
+    planet_form = await run_flow(hass, [{"type": "planet"}])
+    assert planet_form["type"] == "form" and planet_form["step_id"] == "planet"
+    planet_choices = [v for k, v in planet_form["schema"].items() if k.key == "planet"][0][1]
+    assert list(planet_choices.values()) == ["Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"]
+    added = await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", **PLACE}])
+    assert added["type"] == "create_entry" and added["title"] == "Jupiter", added
+    assert added["data"] == {"type": "planet", "name": "Jupiter", "planet": "jupiter", **PLACE}
+    try:
+        await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", **PLACE}])
+        raise SystemExit("adding the same planet at the same place twice should be refused")
+    except AbortFlow:
+        pass
+    elsewhere = await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "",
+                                                           "latitude": -37.81, "longitude": 144.96, "elevation": 30.0}])
+    assert elsewhere["title"] == "Jupiter (-37.81, 144.96)", elsewhere["title"]
+
+    jupiter = FakeEntry(added["data"])
+    assert await integration.async_setup_entry(hass, jupiter)
+    assert (jupiter.entry_id, ["sensor", "binary_sensor"]) in hass.forwarded
+    planet_entities = await add_entities_for(hass, jupiter)
+    kinds = sorted(type(e).__name__ for e in planet_entities)
+    assert kinds == ["PlanetElevationSensor", "PlanetViewingSensor", "PlanetViewingSensor",
+                     "PlanetViewingSensor", "PlanetVisibleSensor"], kinds
+    assert len({e._attr_unique_id for e in planet_entities}) == 5
+    assert all(e._attr_device_info["model"] == "Planet" for e in planet_entities)
+    viewing0 = next(e for e in planet_entities if e._attr_name == "Jupiter Viewing 0")
+    viewing1 = next(e for e in planet_entities if e._attr_name == "Jupiter Viewing 1")
+    height = next(e for e in planet_entities if e._attr_name == "Jupiter Elevation")
+    visible = next(e for e in planet_entities if e._attr_name == "Jupiter Visible")
+    w = viewing0.extra_state_attributes
+    assert 600 < viewing0.native_value < 14 * 3600 and viewing0.native_value == w["end_unix"] - w["start_unix"]
+    assert w["start_unix"] <= w["best_unix"] <= w["end_unix"] and w["end_unix"] > time.time()
+    assert w["end_unix"] < viewing1.extra_state_attributes["start_unix"], "viewing 0 must be the soonest"
+    assert 10 <= w["max_elevation"] <= 90 and -3.0 < w["magnitude"] < -1.5 and w["naked_eye"] is True
+    assert w["start_compass"] in local_api.orbit.COMPASS and w["sky"] in ("evening", "morning", "all night")
+    h = height.extra_state_attributes
+    assert -90 <= height.native_value <= 90 and 0 <= h["azimuth"] < 360 and 3.9 < h["distance_au"] < 6.5
+    assert h["next_rise_unix"] > time.time() and h["next_set_unix"] > time.time()
+    print("Jupiter viewing 0:   %s to %s, highest %.0f deg at %s in the %s, magnitude %.1f (%s sky)" % (
+        w["start"], w["end"], w["max_elevation"], w["best"], w["best_compass"], w["magnitude"], w["sky"]))
+    print("Jupiter now:         %.1f deg up, towards %s; rises %s, sets %s" % (
+        height.native_value, h["compass"], h["next_rise"], h["next_set"]))
+
+    # "visible now" follows the clock: on inside a viewing, off outside, and says what comes next
+    planet_coordinator = hass.data[DOMAIN][jupiter.entry_id]["coordinator"]
+    real_viewings = planet_coordinator.data["viewings"]
+    now = time.time()
+    planet_coordinator.data["viewings"] = [{"startUTC": now - 60, "endUTC": now + 600},
+                                           {"startUTC": now + 80000, "endUTC": now + 90000}]
+    assert visible.is_on and visible.extra_state_attributes == {"until_unix": now + 600}
+    planet_coordinator.data["viewings"] = [{"startUTC": now + 500, "endUTC": now + 900}]
+    assert not visible.is_on and visible.extra_state_attributes == {"next_viewing_start_unix": now + 500}
+    planet_coordinator.data["viewings"] = []
+    assert not visible.is_on and visible.extra_state_attributes == {}
+    planet_coordinator.data["viewings"] = real_viewings
+
+    # the slow search is not repeated at every refresh, only when something could have changed
+    searches = []
+    slow_part = planet_coordinator._slow_part
+    planet_coordinator._slow_part = lambda moment: searches.append(moment) or slow_part(moment)
+    await planet_coordinator._async_update_data()
+    assert searches == [], "nothing has changed yet: no new search"
+    planet_coordinator._viewings[0] = dict(planet_coordinator._viewings[0], endUTC=time.time() - 1)
+    refreshed = await planet_coordinator._async_update_data()
+    assert len(searches) == 1 and refreshed["viewings"][0]["endUTC"] > time.time()
+    assert len(CELESTRAK_CALLS) == calls_before, "planets must not ask the internet for anything"
+    print("planet entities, visible-now logic and search caching: ok")
+
     # ---- options screen ---------------------------------------------------------------------
-    for entry, expected in ((iss, {"scan_interval", "min_visibility", "min_elevation", "min_alert", "standard_magnitude"}), (place, {"scan_interval", "radius"})):
+    for entry, expected in ((iss, {"scan_interval", "min_visibility", "min_elevation", "min_alert", "standard_magnitude"}), (place, {"scan_interval", "radius"}), (jupiter, {"scan_interval", "min_height", "sun_depth"})):
         options = config_flow.OptionsFlowHandler(entry)
         form = await options.async_step_init()
         assert {m.key for m in form["schema"]} == expected, form

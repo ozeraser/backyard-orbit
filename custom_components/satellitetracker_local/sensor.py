@@ -9,6 +9,12 @@ the start and end times, the peak height and the compass directions. Two extras:
         night, when a weather satellite's visible-light pictures come out black);
     visual passes have "magnitude": the brightest the satellite gets (smaller = brighter), for
         satellites whose brightness figure is known.
+
+For each planet there are four sensors:
+    "<name> Viewing 0" ... "Viewing 2"   the next three times it can be seen: up in the sky
+                                         while the sky is dark. Value: how long, in seconds.
+    "<name> Elevation"                   how high it is right now, in degrees, with the
+                                         direction, brightness and next rise and set times.
 """
 from __future__ import annotations
 
@@ -16,10 +22,11 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.const import CONF_TYPE, UnitOfTime
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import COORDINATOR, DOMAIN, TYPE_LOCATION
+from .const import COORDINATOR, DOMAIN, TYPE_LOCATION, TYPE_PLANET
 from .entity import device_info, local_time_text
 
 PASSES_SHOWN = 5
+VIEWINGS_SHOWN = 3
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -28,6 +35,13 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
     if entry.data[CONF_TYPE] == TYPE_LOCATION:
         async_add_entities([OverheadSensor(coordinator)])
+        return
+
+    if entry.data[CONF_TYPE] == TYPE_PLANET:
+        async_add_entities(
+            [PlanetViewingSensor(coordinator, index) for index in range(VIEWINGS_SHOWN)]
+            + [PlanetElevationSensor(coordinator)]
+        )
         return
 
     async_add_entities(
@@ -109,6 +123,93 @@ class PassSensor(CoordinatorEntity, SensorEntity):
             "end_unix": this_pass["endUTC"],
             "sun_elevation": this_pass["sunEl"],
         }
+
+
+class PlanetViewingSensor(CoordinatorEntity, SensorEntity):
+    """One upcoming stretch of time when a planet can be seen."""
+
+    _attr_icon = "mdi:telescope"
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+
+    def __init__(self, coordinator, index: int) -> None:
+        """`index` 0 is the next viewing (or the one under way), 1 the one after, and so on."""
+        super().__init__(coordinator)
+        self._index = index
+        self._attr_name = f"{coordinator.display_name} Viewing {index}"
+        self._attr_unique_id = f"{coordinator.entry_id}_viewing_{index}"
+        self._attr_device_info = device_info(coordinator, "Planet")
+
+    def _viewing(self) -> dict | None:
+        """This sensor's viewing, or None if fewer than that were found in the weeks ahead."""
+        viewings = (self.coordinator.data or {}).get("viewings", [])
+        return viewings[self._index] if len(viewings) > self._index else None
+
+    @property
+    def native_value(self):
+        """How long the planet can be seen for, in seconds."""
+        viewing = self._viewing()
+        return None if viewing is None else viewing["duration"]
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """When and where to look, and how bright the planet will be."""
+        viewing = self._viewing()
+        if viewing is None:
+            return {}
+        return {
+            "start": local_time_text(viewing["startUTC"]),
+            "best": local_time_text(viewing["bestUTC"]),       # when it is highest
+            "end": local_time_text(viewing["endUTC"]),
+            "start_unix": viewing["startUTC"],
+            "best_unix": viewing["bestUTC"],
+            "end_unix": viewing["endUTC"],
+            "max_elevation": viewing["maxEl"],
+            "start_compass": viewing["startAzCompass"],
+            "best_compass": viewing["bestAzCompass"],
+            "end_compass": viewing["endAzCompass"],
+            "start_azimuth": viewing["startAz"],
+            "best_azimuth": viewing["bestAz"],
+            "end_azimuth": viewing["endAz"],
+            "start_elevation": viewing["startEl"],
+            "end_elevation": viewing["endEl"],
+            "magnitude": viewing["mag"],                       # smaller = brighter
+            "naked_eye": viewing["nakedEye"],                  # False: binoculars or a telescope
+            "elongation": viewing["elongation"],               # angle from the Sun in the sky
+            "sky": viewing["sky"],                             # "evening", "morning" or "all night"
+        }
+
+
+class PlanetElevationSensor(CoordinatorEntity, SensorEntity):
+    """How high a planet is above the horizon right now (negative = below it)."""
+
+    _attr_icon = "mdi:orbit"
+    _attr_native_unit_of_measurement = "°"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_name = f"{coordinator.display_name} Elevation"
+        self._attr_unique_id = f"{coordinator.entry_id}_elevation"
+        self._attr_device_info = device_info(coordinator, "Planet")
+
+    @property
+    def native_value(self):
+        position = (self.coordinator.data or {}).get("position")
+        return None if position is None else position["elevation"]
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        """Which way to look, brightness, distance, and the next rise and set."""
+        data = self.coordinator.data or {}
+        position = data.get("position")
+        if position is None:
+            return {}
+        attributes = {key: value for key, value in position.items() if key != "elevation"}
+        for name in ("rise", "set"):
+            moment = data.get(name)
+            if moment is not None:                     # near the poles there may be none for days
+                attributes[f"next_{name}"] = local_time_text(moment)
+                attributes[f"next_{name}_unix"] = int(round(moment))
+        return attributes
 
 
 class OverheadSensor(CoordinatorEntity, SensorEntity):

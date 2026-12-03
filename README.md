@@ -9,6 +9,7 @@ and no request limit.
 - **A 10-minute warning** before a good pass, for automations.
 - **A map tracker** showing the point on the ground below the satellite.
 - **Low and high orbits**: the ISS and weather satellites, and also GPS and geostationary satellites.
+- **Planets**: when each planet can next be seen from your place, which way to look and how bright it is.
 
 ## How it works
 
@@ -101,6 +102,42 @@ which uses it, give the brightness of a *fully lit* one: add 0.75 to those befor
 Treat it as a guide, good to about one magnitude: satellites are not matt balls, and their
 panels can glint or hide.
 
+## Adding a planet
+
+Choose "A planet" when adding an entry, pick one of Mercury, Venus, Mars, Jupiter, Saturn, Uranus
+or Neptune, and say where you are watching from. Nothing is downloaded: the planets' orbits are
+built in. Each planet gets five entities:
+
+| Entity | What it tells you |
+|---|---|
+| `sensor.<planet>_viewing_0`, `_1`, `_2` | The next three **viewings**. The value is how long the viewing lasts, in seconds. |
+| `sensor.<planet>_elevation` | How high the planet is right now, in degrees (negative = below the horizon). |
+| `binary_sensor.<planet>_visible` | On while a viewing is under way. |
+
+A **viewing** is a stretch of time when the planet is high enough to see *and* the sky is dark
+enough: by default at least 10 degrees above the horizon with the Sun at least 6 degrees below
+it. Both figures can be changed in the options. Most planets give one viewing a night. Viewing 0
+is the one under way, or else the next one.
+
+Each viewing sensor's attributes say when and where to look:
+
+- `start`, `best`, `end`: local times (`best` is when the planet is highest), with `..._unix` twins for automations
+- `max_elevation`, and the compass direction and azimuth at the start, best time and end
+- `magnitude`: brightness, smaller = brighter (Venus about -4, Jupiter about -2, Saturn about 1)
+- `naked_eye`: false for Uranus and Neptune, which need binoculars or a telescope
+- `sky`: `evening`, `morning` or `all night`
+- `elongation`: the angle between the planet and the Sun in the sky
+
+The elevation sensor also has the direction (`azimuth`, `compass`), `magnitude`, `distance_au`,
+`distance_km`, `illuminated` (percent of the disc that is lit) and the next rise and set times.
+
+Things to know:
+
+- It cannot know about cloud, hills or buildings.
+- Mercury never gets far from the Sun. Months can go by without a viewing that meets the default
+  limits, so its sensors may show a date well ahead. Lowering the height limit finds more.
+- If no viewing is found in the next 200 days (possible near the poles) the sensors are empty.
+
 ## Options
 
 Press the cog on an entry to change:
@@ -110,6 +147,12 @@ Press the cog on an entry to change:
 - **Lowest peak height for a radio pass** (default 0 degrees).
 - **Lowest peak height that triggers the 10-minute warning** (default 45 degrees).
 - **Brightness figure** (empty by default): the satellite's standard magnitude, for the brightness estimate.
+
+For a planet:
+
+- **Lowest height worth looking at** (default 10 degrees).
+- **How dark the sky must be** (default 6: the Sun 6 degrees below the horizon, when the bright
+  planets are out; 12 or 18 for a properly dark sky, which suits Uranus and Neptune).
 
 ## Example dashboard
 
@@ -134,11 +177,22 @@ Checked against three independent sources:
 Predictions are only as good as the orbit data, which drifts as it ages. That is why it is
 refreshed twice a day. If CelesTrak cannot be reached, the saved data keeps being used.
 
+Planets are checked against NASA JPL's Horizons service: seven planets at eleven moments between
+2026 and 2046. Directions agree within 0.1 degree, which moves a rise or set time by less than a
+minute, and brightness within a quarter of a magnitude. The built-in orbits are JPL's approximate
+ones, meant for the years 1800 to 2050: good for finding a planet in the sky, not for aiming a
+telescope at high magnification.
+
 ## Credits
 
 Based on [Satellite Tracker (N2YO)](https://github.com/djtimca/hasatellitetracker) by
 @djtimca, whose entities and attribute names this integration keeps. The orbit maths follows
 the reference SGP4 model as translated in [python-sgp4](https://github.com/brandon-rhodes/python-sgp4)
 by Brandon Rhodes. See `NOTICE` and `THIRD_PARTY_NOTICES.md`.
+
+Planet positions use E. M. Standish's "Keplerian Elements for Approximate Positions of the Major
+Planets" from [NASA JPL Solar System Dynamics](https://ssd.jpl.nasa.gov/planets/approx_pos.html).
+Planet brightness uses the Astronomical Almanac's formulae as given in Jean Meeus,
+"Astronomical Algorithms".
 
 Licensed under the Apache License 2.0.

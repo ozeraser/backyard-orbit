@@ -1,9 +1,10 @@
 """Setup screens for Satellite Tracker Local.
 
 Adding an entry:
-    1. choose what to add: a satellite, or a "what is overhead" sensor for a place
+    1. choose what to add: a satellite, a planet, or a "what is overhead" sensor for a place
     2. satellite: type part of its name, or its catalogue number, and where you are watching from
-    3. if the name matches several satellites, pick one from the list
+       planet: choose it from the list, and where you are watching from
+    3. if a satellite name matches several satellites, pick one from the list
 
 Options (the cog on an entry): refresh interval and thresholds.
 """
@@ -28,19 +29,26 @@ from homeassistant.core import callback
 from .const import (
     CONF_MIN_ALERT,
     CONF_MIN_ELEVATION,
+    CONF_MIN_HEIGHT,
     CONF_MIN_VISIBILITY,
+    CONF_PLANET,
     CONF_SATELLITE,
     CONF_STANDARD_MAGNITUDE,
+    CONF_SUN_DEPTH,
     DEFAULT_MIN_ALERT,
     DEFAULT_MIN_ELEVATION,
+    DEFAULT_MIN_HEIGHT,
     DEFAULT_MIN_VISIBILITY,
     DEFAULT_POLLING_INTERVAL,
     DEFAULT_RADIUS,
+    DEFAULT_SUN_DEPTH,
     DOMAIN,
     TYPE_LOCATION,
+    TYPE_PLANET,
     TYPE_SATELLITE,
 )
 from .local_api import SatelliteNotFound, TooManyMatches, async_get_tle_store
+from .planets import PLANET_NAMES
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,10 +83,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     # ------------------------------------------------------------------ step 1: what to add
     async def async_step_user(self, user_input=None):
-        """First screen: a satellite, or an overhead sensor."""
+        """First screen: a satellite, a planet, or an overhead sensor."""
         if user_input is not None:
             if user_input[CONF_TYPE] == TYPE_LOCATION:
                 return await self.async_step_location()
+            if user_input[CONF_TYPE] == TYPE_PLANET:
+                return await self.async_step_planet()
             return await self.async_step_satellite()
 
         return self.async_show_form(
@@ -86,8 +96,44 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({
                 vol.Required(CONF_TYPE, default=TYPE_SATELLITE): vol.In({
                     TYPE_SATELLITE: "A satellite",
+                    TYPE_PLANET: "A planet",
                     TYPE_LOCATION: "Tracked satellites overhead",
                 }),
+            }),
+        )
+
+    # ------------------------------------------------------------------ step 2: which planet
+    async def async_step_planet(self, user_input=None):
+        """Choose the planet, and say where it is being watched from."""
+        if user_input is not None:
+            planet = user_input[CONF_PLANET]
+            place = {key: user_input[key] for key in (CONF_LATITUDE, CONF_LONGITUDE, CONF_ELEVATION)}
+            name = (user_input.get(CONF_NAME) or "").strip()
+
+            # Watching a planet that is already set up for another place: unless the user gave
+            # their own name, add the coordinates so the two sets of entities can be told apart.
+            already_watched = any(
+                entry.data.get(CONF_PLANET) == planet for entry in self._async_current_entries())
+            if not name:
+                name = PLANET_NAMES[planet]
+                if already_watched:
+                    name = f"{name} ({place[CONF_LATITUDE]:.2f}, {place[CONF_LONGITUDE]:.2f})"
+
+            # The same planet may be added again for a different place, but not twice for one.
+            await self.async_set_unique_id(
+                f"planet_{planet}_{place[CONF_LATITUDE]}_{place[CONF_LONGITUDE]}_{place[CONF_ELEVATION]}")
+            self._abort_if_unique_id_configured()
+            return self.async_create_entry(
+                title=name,
+                data={CONF_TYPE: TYPE_PLANET, CONF_NAME: name, CONF_PLANET: planet, **place},
+            )
+
+        return self.async_show_form(
+            step_id="planet",
+            data_schema=vol.Schema({
+                vol.Required(CONF_PLANET): vol.In(PLANET_NAMES),
+                vol.Optional(CONF_NAME, default=""): str,
+                **self._place_fields(),
             }),
         )
 
@@ -218,6 +264,13 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             schema[vol.Optional(
                 CONF_RADIUS,
                 default=options.get(CONF_RADIUS, DEFAULT_RADIUS))] = vol.All(int, vol.Range(min=1, max=90))
+        elif self._config_entry.data[CONF_TYPE] == TYPE_PLANET:
+            schema[vol.Optional(
+                CONF_MIN_HEIGHT,
+                default=options.get(CONF_MIN_HEIGHT, DEFAULT_MIN_HEIGHT))] = vol.All(int, vol.Range(min=0, max=89))
+            schema[vol.Optional(
+                CONF_SUN_DEPTH,
+                default=options.get(CONF_SUN_DEPTH, DEFAULT_SUN_DEPTH))] = vol.All(int, vol.Range(min=0, max=18))
         else:
             schema[vol.Optional(
                 CONF_MIN_VISIBILITY,

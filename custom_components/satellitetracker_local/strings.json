@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "Satellite Tracker Local",
-        "description": "Passes and positions are calculated on this machine from free CelesTrak orbit data. No account or key is needed.",
+        "description": "Everything is calculated on this machine. Satellites use free CelesTrak orbit data; planets need nothing from the internet. No account or key is needed.",
         "data": {
           "type": "What would you like to add?"
         }
@@ -24,6 +24,17 @@
         "title": "Several satellites match",
         "data": {
           "satellite": "Choose one"
+        }
+      },
+      "planet": {
+        "title": "Which planet?",
+        "description": "You get the next times the planet can be seen (up in the sky while the sky is dark), which way to look, and how bright it will be. The location decides when it rises and sets for you. Uranus and Neptune need binoculars or a telescope.",
+        "data": {
+          "planet": "Planet",
+          "name": "Your own name for it (optional)",
+          "latitude": "Your latitude",
+          "longitude": "Your longitude",
+          "elevation": "Your height above sea level (m)"
         }
       },
       "location": {
@@ -57,7 +68,9 @@
           "min_visibility": "Shortest visible pass to list (seconds)",
           "min_elevation": "Lowest peak height for a radio pass (degrees)",
           "min_alert": "Lowest peak height that triggers the 10-minute warning (degrees)",
-          "standard_magnitude": "Brightness figure (standard magnitude at 1000 km, half lit; leave empty if unknown)"
+          "standard_magnitude": "Brightness figure (standard magnitude at 1000 km, half lit; leave empty if unknown)",
+          "min_height": "Planet: lowest height worth looking at (degrees above the horizon)",
+          "sun_depth": "Planet: how dark the sky must be (degrees the Sun is below the horizon; 6 = dusk, 12 = dark, 18 = fully dark)"
         }
       }
     }

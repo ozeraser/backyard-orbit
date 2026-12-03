@@ -8,6 +8,7 @@ published by CelesTrak, so it needs no account and has no request limits.
 How the pieces fit together:
 
     orbit.py        the maths: where a satellite is, and when it passes over a place
+    planets.py      the maths for planets: where to look, how bright, and when they can be seen
     local_api.py    fetches and caches orbital elements, and answers "passes?" / "position?"
     __init__.py     (this file) one coordinator per config entry that refreshes the answers
     sensor.py, binary_sensor.py, device_tracker.py
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import logging
+import time
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
@@ -31,18 +33,25 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from . import orbit, planets
 from .const import (
     CONF_MIN_ELEVATION,
+    CONF_MIN_HEIGHT,
     CONF_MIN_VISIBILITY,
+    CONF_PLANET,
     CONF_SATELLITE,
     CONF_STANDARD_MAGNITUDE,
+    CONF_SUN_DEPTH,
     COORDINATOR,
     DEFAULT_MIN_ELEVATION,
+    DEFAULT_MIN_HEIGHT,
     DEFAULT_MIN_VISIBILITY,
     DEFAULT_POLLING_INTERVAL,
     DEFAULT_RADIUS,
+    DEFAULT_SUN_DEPTH,
     DOMAIN,
     TYPE_LOCATION,
+    TYPE_PLANET,
 )
 from .local_api import LocalSatelliteAPI
 
@@ -50,37 +59,54 @@ _LOGGER = logging.getLogger(__name__)
 
 LOCATION_PLATFORMS = ["sensor"]
 SATELLITE_PLATFORMS = ["sensor", "device_tracker", "binary_sensor"]
+PLANET_PLATFORMS = ["sensor", "binary_sensor"]
 PASS_DAYS = 10                   # how far ahead passes are listed
+VIEWINGS_SHOWN = 3               # how many upcoming viewings of a planet are listed
+VIEWING_RECALC = 6 * 3600        # work a planet's viewings out again at least this often, seconds
+VIEWING_LOOK_BACK = 18 * 3600    # start the search this far back, to find the true start of a
+                                 # viewing that is already under way
 
 
 def _platforms(entry: ConfigEntry) -> list[str]:
-    return LOCATION_PLATFORMS if entry.data[CONF_TYPE] == TYPE_LOCATION else SATELLITE_PLATFORMS
+    return {
+        TYPE_LOCATION: LOCATION_PLATFORMS,
+        TYPE_PLANET: PLANET_PLATFORMS,
+    }.get(entry.data[CONF_TYPE], SATELLITE_PLATFORMS)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up one tracked satellite, or one "what is overhead" location."""
+    """Set up one tracked satellite, one planet, or one "what is overhead" location."""
     conf, options = entry.data, entry.options
-    api = LocalSatelliteAPI(
-        hass,
-        latitude=conf[CONF_LATITUDE],
-        longitude=conf[CONF_LONGITUDE],
-        altitude=conf[CONF_ELEVATION],
-        standard_magnitude=options.get(CONF_STANDARD_MAGNITUDE),
-    )
     interval = options.get(CONF_SCAN_INTERVAL, DEFAULT_POLLING_INTERVAL)
 
-    if conf[CONF_TYPE] == TYPE_LOCATION:
-        coordinator = LocationCoordinator(
-            hass, entry, api, interval,
-            radius=options.get(CONF_RADIUS, DEFAULT_RADIUS),
+    if conf[CONF_TYPE] == TYPE_PLANET:
+        # Planets need no orbit data from the internet: their orbits are built in.
+        coordinator = PlanetCoordinator(
+            hass, entry, interval,
+            planet=conf[CONF_PLANET],
+            min_height=options.get(CONF_MIN_HEIGHT, DEFAULT_MIN_HEIGHT),
+            sun_depth=options.get(CONF_SUN_DEPTH, DEFAULT_SUN_DEPTH),
         )
     else:
-        coordinator = SatelliteCoordinator(
-            hass, entry, api, interval,
-            satellite=conf[CONF_SATELLITE],
-            min_visibility=options.get(CONF_MIN_VISIBILITY, DEFAULT_MIN_VISIBILITY),
-            min_elevation=options.get(CONF_MIN_ELEVATION, DEFAULT_MIN_ELEVATION),
+        api = LocalSatelliteAPI(
+            hass,
+            latitude=conf[CONF_LATITUDE],
+            longitude=conf[CONF_LONGITUDE],
+            altitude=conf[CONF_ELEVATION],
+            standard_magnitude=options.get(CONF_STANDARD_MAGNITUDE),
         )
+        if conf[CONF_TYPE] == TYPE_LOCATION:
+            coordinator = LocationCoordinator(
+                hass, entry, api, interval,
+                radius=options.get(CONF_RADIUS, DEFAULT_RADIUS),
+            )
+        else:
+            coordinator = SatelliteCoordinator(
+                hass, entry, api, interval,
+                satellite=conf[CONF_SATELLITE],
+                min_visibility=options.get(CONF_MIN_VISIBILITY, DEFAULT_MIN_VISIBILITY),
+                min_elevation=options.get(CONF_MIN_ELEVATION, DEFAULT_MIN_ELEVATION),
+            )
 
     # First calculation. If it fails (for example CelesTrak cannot be reached and nothing is
     # cached yet) Home Assistant will retry the whole setup later by itself.
@@ -108,7 +134,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 class _BaseCoordinator(DataUpdateCoordinator):
     """Shared setup: a name, a refresh interval and the calculation engine."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api: LocalSatelliteAPI, interval: int) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api: LocalSatelliteAPI | None, interval: int) -> None:
         self.api = api
         self.entry_id = entry.entry_id
         self.display_name = entry.data[CONF_NAME]
@@ -167,3 +193,59 @@ class LocationCoordinator(_BaseCoordinator):
             return await self.api.get_above(search_radius=self.radius)
         except (ConnectionError, ValueError) as error:
             raise UpdateFailed(str(error)) from error
+
+
+class PlanetCoordinator(_BaseCoordinator):
+    """Keeps one planet's direction, brightness and upcoming viewings up to date.
+
+    self.data is a dict:
+        "position"      where the planet is now and how bright it is (see planets.position)
+        "viewings"      the next stretches of time it can be seen, soonest first; one that is
+                        under way comes first (see planets.viewing_details)
+        "rise", "set"   the next time it rises and sets, unix seconds, or None
+
+    The position is cheap and is worked out at every refresh. The viewings mean searching weeks
+    ahead, so they are worked out in a background thread and only when they could have changed:
+    when the first one has finished, when a rise or set time has passed, or every few hours.
+    """
+
+    def __init__(self, hass, entry, interval, planet: str, min_height: float, sun_depth: float) -> None:
+        self.planet = planet
+        self.min_height = min_height
+        self.sun_depth = sun_depth
+        conf = entry.data
+        self.observer = orbit.Observer(conf[CONF_LATITUDE], conf[CONF_LONGITUDE], conf[CONF_ELEVATION])
+        self._viewings: list[dict] = []
+        self._rise: float | None = None
+        self._set: float | None = None
+        self._calculated = 0.0                         # when the slow part was last done
+        super().__init__(hass, entry, None, interval)
+
+    def _slow_part(self, now: float) -> tuple[list[dict], float | None, float | None]:
+        """The viewings and the rise and set times. Runs in a background thread."""
+        found = planets.find_viewings(
+            self.planet, self.observer, now - VIEWING_LOOK_BACK, count=VIEWINGS_SHOWN + 2,
+            min_elevation=self.min_height, sun_depth=self.sun_depth)
+        upcoming = [v for v in found if v.end > now][:VIEWINGS_SHOWN]
+        details = [planets.viewing_details(self.planet, self.observer, v) for v in upcoming]
+        rise, sett = planets.next_rise_and_set(self.planet, self.observer, now)
+        return details, rise, sett
+
+    def _slow_part_is_due(self, now: float) -> bool:
+        if now - self._calculated > VIEWING_RECALC:
+            return True
+        if self._viewings and self._viewings[0]["endUTC"] <= now:
+            return True
+        return any(moment is not None and moment <= now for moment in (self._rise, self._set))
+
+    async def _async_update_data(self) -> dict:
+        now = time.time()
+        if self._slow_part_is_due(now):
+            self._viewings, self._rise, self._set = await self.hass.async_add_executor_job(self._slow_part, now)
+            self._calculated = now
+        return {
+            "position": planets.position(self.planet, self.observer, now),
+            "viewings": self._viewings,
+            "rise": self._rise,
+            "set": self._set,
+        }
