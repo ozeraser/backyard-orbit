@@ -60,9 +60,17 @@ IDs here, because the names collide. Remove the satellite from the original to a
 ## Adding a satellite
 
 Type part of its name (`ISS`, `Meteor`, `Himawari`) or its NORAD catalogue number
-(`25544` is the ISS). If several satellites match, you pick one from a list. The location is
-pre-filled with your Home Assistant home location; change it to watch from somewhere else.
-You can add the same satellite again for a second location.
+(`25544` is the ISS). If several satellites match, you pick one from a list.
+
+**Where you watch from.** The box "Use Home Assistant's home location" is ticked to begin with.
+Leave it ticked and passes are worked out for your home location (Settings > System > General),
+and are worked out again by themselves if you ever change it. Untick it to type a different
+latitude, longitude and height, for example a holiday house; that entry then keeps that position.
+You can add the same satellite again for a second location, and you can change an entry's
+location later under its options. Planets and the overhead sensor work the same way.
+
+Entries made before version 1.5.0 saved a copy of the position. On upgrade, an entry whose copy
+is the same as your home location starts following it; any other entry keeps its position.
 
 Each satellite gets:
 
@@ -149,6 +157,8 @@ Things to know:
 
 Press the cog on an entry to change:
 
+- **Use Home Assistant's home location.** Ticked: the entry follows your home location. Unticked:
+  the next screen asks for the position to watch from instead.
 - **Refresh interval** (default 60 seconds). Refreshing is cheap because nothing is downloaded.
 - **Shortest visible pass to list** (default 300 seconds).
 - **Lowest peak height for a radio pass** (default 0 degrees).

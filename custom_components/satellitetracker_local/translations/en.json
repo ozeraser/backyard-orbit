@@ -11,13 +11,11 @@
       },
       "satellite": {
         "title": "Which satellite?",
-        "description": "Type part of the satellite's name (for example ISS, Meteor or Himawari) or its NORAD catalogue number (25544 is the ISS). If several match you can pick from a list. The location decides when it rises and sets for you.",
+        "description": "Type part of the satellite's name (for example ISS, Meteor or Himawari) or its NORAD catalogue number (25544 is the ISS). If several match you can pick from a list. Passes are worked out for Home Assistant's home location, and follow it if you change it later. Untick the box to watch from somewhere else.",
         "data": {
           "query": "Satellite name or catalogue number",
           "name": "Your own name for it (optional)",
-          "latitude": "Your latitude",
-          "longitude": "Your longitude",
-          "elevation": "Your height above sea level (m)"
+          "use_home": "Use Home Assistant's home location"
         }
       },
       "pick": {
@@ -28,13 +26,11 @@
       },
       "planet": {
         "title": "Which planet?",
-        "description": "You get the next times the planet can be seen (up in the sky while the sky is dark), which way to look, and how bright it will be. The location decides when it rises and sets for you. Uranus and Neptune need binoculars or a telescope.",
+        "description": "You get the next times the planet can be seen (up in the sky while the sky is dark), which way to look, and how bright it will be. Times are worked out for Home Assistant's home location, and follow it if you change it later. Untick the box to watch from somewhere else. Uranus and Neptune need binoculars or a telescope.",
         "data": {
           "planet": "Planet",
           "name": "Your own name for it (optional)",
-          "latitude": "Your latitude",
-          "longitude": "Your longitude",
-          "elevation": "Your height above sea level (m)"
+          "use_home": "Use Home Assistant's home location"
         }
       },
       "location": {
@@ -42,6 +38,13 @@
         "description": "Counts how many of the satellites you have added here are above this place right now.",
         "data": {
           "name": "Name for this place",
+          "use_home": "Use Home Assistant's home location"
+        }
+      },
+      "place": {
+        "title": "Watch from somewhere else",
+        "description": "Where you are watching from. This entry keeps this position and does not follow Home Assistant's home location.",
+        "data": {
           "latitude": "Latitude",
           "longitude": "Longitude",
           "elevation": "Height above sea level (m)"
@@ -63,6 +66,7 @@
       "init": {
         "title": "Backyard Orbit options",
         "data": {
+          "use_home": "Use Home Assistant's home location",
           "scan_interval": "Refresh interval (seconds)",
           "radius": "How far from straight up counts as overhead (degrees; 90 = anywhere above the horizon)",
           "min_visibility": "Shortest visible pass to list (seconds)",
@@ -71,8 +75,21 @@
           "standard_magnitude": "Brightness figure (standard magnitude at 1000 km, half lit; leave empty if unknown)",
           "min_height": "Planet: lowest height worth looking at (degrees above the horizon)",
           "sun_depth": "Planet: how dark the sky must be (degrees the Sun is below the horizon; 6 = dusk, 12 = dark, 18 = fully dark)"
+        },
+        "description": "Tick the first box to work everything out for Home Assistant's home location (it follows the home location if that changes). Untick it to set a different position on the next screen."
+      },
+      "place": {
+        "title": "Watch from somewhere else",
+        "description": "Where you are watching from. This entry keeps this position and does not follow Home Assistant's home location.",
+        "data": {
+          "latitude": "Latitude",
+          "longitude": "Longitude",
+          "elevation": "Height above sea level (m)"
         }
       }
+    },
+    "error": {
+      "already_configured": "That is already set up for this location."
     }
   }
 }

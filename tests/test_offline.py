@@ -86,14 +86,18 @@ class FakeStore:
 
 class FakeEntry:
     count = 0
+    all = []
 
     def __init__(self, data, options=None):
         FakeEntry.count += 1
         self.entry_id = "entry%d" % FakeEntry.count
         self.data, self.options = data, options or {}
+        self.unique_id, self.title = None, data.get("name", "")
+        self.unloaders = []
+        FakeEntry.all.append(self)
 
     def async_on_unload(self, func):
-        pass
+        self.unloaders.append(func)
 
     def add_update_listener(self, func):
         return lambda: None
@@ -104,8 +108,24 @@ class FakeHass:
         self.data = {}
         self.config = types.SimpleNamespace(location_name="Home", **PLACE)
         self.config_entries = types.SimpleNamespace(
-            async_forward_entry_setups=self._forward, async_unload_platforms=self._unload, async_reload=self._unload)
-        self.forwarded = []
+            async_forward_entry_setups=self._forward, async_unload_platforms=self._unload, async_reload=self._reload,
+            async_update_entry=self._update_entry, async_entries=lambda domain=None: list(FakeEntry.all))
+        self.bus = types.SimpleNamespace(async_listen=self._listen)
+        self.forwarded, self.listeners, self.reloaded = [], [], []
+
+    def _listen(self, event, func):
+        self.listeners.append((event, func))
+        return lambda: self.listeners.remove((event, func))
+
+    def _update_entry(self, entry, data=None, unique_id=None, options=None):
+        if data is not None:
+            entry.data = data
+        if unique_id is not None:
+            entry.unique_id = unique_id
+
+    async def _reload(self, entry_id):
+        self.reloaded.append(entry_id)
+        return True
 
     async def _forward(self, entry, platforms):
         self.forwarded.append((entry.entry_id, list(platforms)))
@@ -197,6 +217,7 @@ module("aiohttp", ClientError=type("ClientError", (Exception,), {}), ClientTimeo
 module("homeassistant")
 module("homeassistant.const", CONF_ELEVATION="elevation", CONF_LATITUDE="latitude", CONF_LONGITUDE="longitude",
        CONF_NAME="name", CONF_RADIUS="radius", CONF_SCAN_INTERVAL="scan_interval", CONF_TYPE="type",
+       EVENT_CORE_CONFIG_UPDATE="core_config_updated",
        UnitOfTime=types.SimpleNamespace(SECONDS="s"))
 module("homeassistant.core", HomeAssistant=FakeHass, callback=lambda f: f)
 module("homeassistant.config_entries", ConfigEntry=FakeEntry, ConfigFlow=FlowBase, OptionsFlow=FlowBase)
@@ -253,43 +274,41 @@ async def main():
     first = await run_flow(hass, [])
     assert first["type"] == "form" and first["step_id"] == "user"
 
-    by_number = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "", **PLACE}])
+    by_number = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "", "use_home": False}, PLACE])
     assert by_number["type"] == "create_entry" and by_number["title"] == "ISS (ZARYA)", by_number
     assert by_number["data"]["satellite"] == 25544 and by_number["data"]["type"] == "satellite"
     print("add by number:      ", by_number["title"])
 
-    several = await run_flow(hass, [{"type": "satellite"}, {"query": "meteor", "name": "", **PLACE}])
+    several = await run_flow(hass, [{"type": "satellite"}, {"query": "meteor", "name": "", "use_home": False}, PLACE])
     assert several["type"] == "form" and several["step_id"] == "pick", several
     choices = [v for k, v in several["schema"].items()][0][1]
     assert set(choices) == {57166, 59051}, choices
     print("search 'meteor':    ", sorted(choices.values()))
     calls_before = len(CELESTRAK_CALLS)
-    picked = await run_flow(hass, [{"type": "satellite"}, {"query": "meteor", "name": "", **PLACE}, {"satellite": 57166}])
+    picked = await run_flow(hass, [{"type": "satellite"}, {"query": "meteor", "name": "", "use_home": False}, PLACE, {"satellite": 57166}])
     assert picked["type"] == "create_entry" and picked["data"]["satellite"] == 57166 and picked["title"] == "METEOR-M2 3"
     assert CELESTRAK_CALLS[calls_before:] == ["NAME=meteor"], "picking a search result must not fetch it again"
 
-    one_match = await run_flow(hass, [{"type": "satellite"}, {"query": "himawari", "name": "Weather sat", **PLACE}])
+    one_match = await run_flow(hass, [{"type": "satellite"}, {"query": "himawari", "name": "Weather sat", "use_home": False}, PLACE])
     assert one_match["type"] == "create_entry" and one_match["title"] == "Weather sat" and one_match["data"]["satellite"] == 41836
     print("single match + own name:", one_match["title"], one_match["data"]["satellite"])
 
-    unknown = await run_flow(hass, [{"type": "satellite"}, {"query": "99999", "name": "", **PLACE}])
+    unknown = await run_flow(hass, [{"type": "satellite"}, {"query": "99999", "name": "", "use_home": False}, PLACE])
     assert unknown["errors"] == {"base": "satellite_not_found"}, unknown
-    no_name = await run_flow(hass, [{"type": "satellite"}, {"query": "zzzz", "name": "", **PLACE}])
+    no_name = await run_flow(hass, [{"type": "satellite"}, {"query": "zzzz", "name": "", "use_home": False}, PLACE])
     assert no_name["errors"] == {"base": "satellite_not_found"}, no_name
     FakeSession.offline = True
-    offline = await run_flow(hass, [{"type": "satellite"}, {"query": "20580", "name": "", **PLACE}])
+    offline = await run_flow(hass, [{"type": "satellite"}, {"query": "20580", "name": "", "use_home": False}, PLACE])
     assert offline["errors"] == {"base": "cannot_connect"}, offline
     FakeSession.offline = False
     try:
-        await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "", **PLACE}])
+        await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "", "use_home": False}, PLACE])
         raise SystemExit("adding the same satellite at the same place twice should be refused")
     except AbortFlow:
         pass
-    second_place = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "ISS from Melbourne",
-                                                                   "latitude": -37.81, "longitude": 144.96, "elevation": 30.0}])
+    second_place = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "ISS from Melbourne", "use_home": False}, {"latitude": -37.81, "longitude": 144.96, "elevation": 30.0}])
     assert second_place["type"] == "create_entry" and second_place["title"] == "ISS from Melbourne"
-    third_place = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "",
-                                                                  "latitude": -27.47, "longitude": 153.03, "elevation": 20.0}])
+    third_place = await run_flow(hass, [{"type": "satellite"}, {"query": "25544", "name": "", "use_home": False}, {"latitude": -27.47, "longitude": 153.03, "elevation": 20.0}])
     assert third_place["title"] == "ISS (ZARYA) (-27.47, 153.03)", third_place["title"]
     print("another place, no name given ->", third_place["title"])
     print("errors, duplicates and a second location: ok")
@@ -394,7 +413,7 @@ async def main():
     print("GPS passes last:    ", [round(d / 3600, 1) for d in gps_passes], "hours")
 
     # ---- overhead sensor --------------------------------------------------------------------
-    flow_location = await run_flow(hass, [{"type": "location"}, {"name": "Home", **PLACE}])
+    flow_location = await run_flow(hass, [{"type": "location"}, {"name": "Home", "use_home": False}, PLACE])
     assert flow_location["type"] == "create_entry" and flow_location["data"]["type"] == "location"
     place = FakeEntry(flow_location["data"])
     assert await integration.async_setup_entry(hass, place)
@@ -410,16 +429,16 @@ async def main():
     assert planet_form["type"] == "form" and planet_form["step_id"] == "planet"
     planet_choices = [v for k, v in planet_form["schema"].items() if k.key == "planet"][0][1]
     assert list(planet_choices.values()) == ["Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto (I want to believe)"]
-    added = await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", **PLACE}])
+    added = await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", "use_home": False}, PLACE])
     assert added["type"] == "create_entry" and added["title"] == "Jupiter", added
-    assert added["data"] == {"type": "planet", "name": "Jupiter", "planet": "jupiter", **PLACE}
+    assert added["data"] == {"type": "planet", "name": "Jupiter", "planet": "jupiter", "use_home": False, **PLACE}
     try:
-        await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", **PLACE}])
+        await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", "use_home": False}, PLACE])
         raise SystemExit("adding the same planet at the same place twice should be refused")
     except AbortFlow:
         pass
-    elsewhere = await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "",
-                                                           "latitude": -37.81, "longitude": 144.96, "elevation": 30.0}])
+    elsewhere = await run_flow(hass, [{"type": "planet"}, {"planet": "jupiter", "name": "", "use_home": False},
+                                         {"latitude": -37.81, "longitude": 144.96, "elevation": 30.0}])
     assert elsewhere["title"] == "Jupiter (-37.81, 144.96)", elsewhere["title"]
 
     jupiter = FakeEntry(added["data"])
@@ -477,12 +496,78 @@ async def main():
     # ---- options screen ---------------------------------------------------------------------
     for entry, expected in ((iss, {"scan_interval", "min_visibility", "min_elevation", "min_alert", "standard_magnitude"}), (place, {"scan_interval", "radius"}), (jupiter, {"scan_interval", "min_height", "sun_depth"})):
         options = config_flow.OptionsFlowHandler(entry)
+        options.hass = hass
         form = await options.async_step_init()
-        assert {m.key for m in form["schema"]} == expected, form
-        saved = await options.async_step_init({"scan_interval": 120})
+        assert {m.key for m in form["schema"]} == expected | {"use_home"}, form
+        saved = await options.async_step_init({"scan_interval": 120, "use_home": True})
         assert saved["type"] == "create_entry" and saved["data"] == {"scan_interval": 120}
     assert await integration.async_unload_entry(hass, iss) and iss.entry_id not in hass.data[DOMAIN]
     print("options and unload:  ok")
+
+    # ---- watching from Home Assistant's home location ---------------------------------------
+    home_form = await run_flow(hass, [{"type": "planet"}])
+    fields = {k.key: k.default for k in home_form["schema"]}
+    assert fields["use_home"] is True and "latitude" not in fields, "the box is ticked and no position is asked for"
+    unticked = await run_flow(hass, [{"type": "planet"}, {"planet": "mars", "name": "", "use_home": False}])
+    assert unticked["step_id"] == "place" and {k.key: k.default for k in unticked["schema"]} == PLACE
+    at_home = await run_flow(hass, [{"type": "planet"}, {"planet": "mars", "name": "", "use_home": True}])
+    assert at_home["type"] == "create_entry" and at_home["data"]["use_home"] is True, at_home
+    try:
+        await run_flow(hass, [{"type": "planet"}, {"planet": "mars", "name": "", "use_home": True}])
+        raise SystemExit("adding the same planet at home twice should be refused")
+    except AbortFlow:
+        pass
+    overhead_home = await run_flow(hass, [{"type": "location"}, {"name": "Home", "use_home": True}])
+    assert overhead_home["data"] == {"type": "location", "name": "Home", "use_home": True, **PLACE}
+
+    mars = FakeEntry(at_home["data"])
+    assert await integration.async_setup_entry(hass, mars)
+    coordinator = hass.data[DOMAIN][mars.entry_id]["coordinator"]
+    assert (coordinator.observer.latitude, coordinator.observer.longitude) == (PLACE["latitude"], PLACE["longitude"])
+    moved = [func for event, func in hass.listeners if event == "core_config_updated"]
+    assert moved, "an entry at home listens for the home location changing"
+    await moved[-1](None)
+    assert mars.entry_id not in hass.reloaded, "other settings changing must not restart it"
+    hass.config.latitude, hass.config.longitude = -37.81, 144.96          # the home location is corrected
+    await moved[-1](None)
+    assert mars.entry_id in hass.reloaded, "a new home location restarts the entry"
+    assert integration.place_of(hass, mars)[:2] == (-37.81, 144.96), "and it is then watched from the new home"
+    fixed = FakeEntry(added["data"])                                      # Jupiter, added with a typed position
+    assert integration.place_of(hass, fixed)[:2] == (PLACE["latitude"], PLACE["longitude"]), "a fixed entry stays put"
+    hass.config.latitude, hass.config.longitude = PLACE["latitude"], PLACE["longitude"]
+
+    # entries from before version 1.5.0 have no "use_home": they follow home only if they sat on it
+    old_home = FakeEntry({"type": "planet", "name": "Venus", "planet": "venus", **PLACE})
+    old_away = FakeEntry({"type": "planet", "name": "Saturn", "planet": "saturn",
+                          "latitude": -37.81, "longitude": 144.96, "elevation": 30.0})
+    assert await integration.async_setup_entry(hass, old_home) and await integration.async_setup_entry(hass, old_away)
+    assert old_home.data["use_home"] is True and old_home.unique_id == "planet_venus_home", old_home.unique_id
+    assert old_away.data["use_home"] is False and old_away.unique_id == "planet_saturn_-37.81_144.96_30.0", old_away.unique_id
+
+    # the options screen can move an entry: to a typed position, and back to home
+    async def options(entry, *forms):
+        flow = config_flow.OptionsFlowHandler(entry)
+        flow.hass = hass
+        result = await flow.async_step_init()
+        for values in forms:
+            result = await getattr(flow, "async_step_" + result["step_id"])(values)
+        return result
+    shown = await options(old_home)
+    assert {k.key: k.default for k in shown["schema"]}["use_home"] is True
+    away = await options(old_home, {"use_home": False, "scan_interval": 120},
+                         {"latitude": -27.47, "longitude": 153.03, "elevation": 20.0})
+    assert away["type"] == "create_entry" and away["data"] == {"scan_interval": 120}, away
+    assert old_home.data["use_home"] is False and old_home.data["latitude"] == -27.47
+    assert old_home.unique_id == "planet_venus_-27.47_153.03_20.0" and integration.place_of(hass, old_home)[0] == -27.47
+    back = await options(old_home, {"use_home": True, "scan_interval": 120})
+    assert back["type"] == "create_entry" and old_home.data["use_home"] is True and old_home.unique_id == "planet_venus_home"
+    assert integration.place_of(hass, old_home)[0] == PLACE["latitude"]
+    twin = FakeEntry({"type": "planet", "name": "Venus 2", "planet": "venus", "use_home": False,
+                      "latitude": -27.47, "longitude": 153.03, "elevation": 20.0})
+    twin.unique_id = "planet_venus_-27.47_153.03_20.0"
+    clash = await options(twin, {"use_home": True, "scan_interval": 60})
+    assert clash["type"] == "form" and clash["errors"] == {"base": "already_configured"}, clash
+    print("home location: follows changes; old entries converted; options can move an entry: ok")
 
     # ---- CelesTrak is asked rarely ----------------------------------------------------------
     store = local_api.async_get_tle_store(hass)

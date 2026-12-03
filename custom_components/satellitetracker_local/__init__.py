@@ -29,6 +29,7 @@ from homeassistant.const import (
     CONF_RADIUS,
     CONF_SCAN_INTERVAL,
     CONF_TYPE,
+    EVENT_CORE_CONFIG_UPDATE,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -42,6 +43,7 @@ from .const import (
     CONF_SATELLITE,
     CONF_STANDARD_MAGNITUDE,
     CONF_SUN_DEPTH,
+    CONF_USE_HOME,
     COORDINATOR,
     DEFAULT_MIN_ELEVATION,
     DEFAULT_MIN_HEIGHT,
@@ -74,25 +76,61 @@ def _platforms(entry: ConfigEntry) -> list[str]:
     }.get(entry.data[CONF_TYPE], SATELLITE_PLATFORMS)
 
 
+def home_place(hass: HomeAssistant) -> tuple[float, float, float]:
+    """Home Assistant's own home location: latitude, longitude, height above sea level in metres."""
+    return hass.config.latitude, hass.config.longitude, hass.config.elevation
+
+
+def place_of(hass: HomeAssistant, entry: ConfigEntry) -> tuple[float, float, float]:
+    """Where this entry is watched from: latitude, longitude, height above sea level in metres."""
+    conf = entry.data
+    if conf.get(CONF_USE_HOME):
+        return home_place(hass)
+    return conf[CONF_LATITUDE], conf[CONF_LONGITUDE], conf[CONF_ELEVATION]
+
+
+def _same_place(one: tuple, other: tuple) -> bool:
+    return (abs(one[0] - other[0]) < 1e-6 and abs(one[1] - other[1]) < 1e-6
+            and abs((one[2] or 0) - (other[2] or 0)) < 0.5)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up one tracked satellite, one planet, or one "what is overhead" location."""
+    if CONF_USE_HOME not in entry.data:
+        # An entry made before version 1.5.0, which always saved a copy of the position. If that
+        # copy is the home location it was almost certainly just the pre-filled default, so from
+        # now on the entry follows the home location. Anything else stays a fixed position.
+        from .config_flow import _unique_id        # here, so the setup screens load only when needed
+
+        saved = (entry.data[CONF_LATITUDE], entry.data[CONF_LONGITUDE], entry.data[CONF_ELEVATION])
+        data = {**entry.data, CONF_USE_HOME: _same_place(saved, home_place(hass))}
+        unique_id = _unique_id(data)
+        taken = any(other.unique_id == unique_id and other.entry_id != entry.entry_id
+                    for other in hass.config_entries.async_entries(DOMAIN))
+        if taken:
+            hass.config_entries.async_update_entry(entry, data=data)
+        else:
+            hass.config_entries.async_update_entry(entry, data=data, unique_id=unique_id)
+
     conf, options = entry.data, entry.options
     interval = options.get(CONF_SCAN_INTERVAL, DEFAULT_POLLING_INTERVAL)
+    place = place_of(hass, entry)
 
     if conf[CONF_TYPE] == TYPE_PLANET:
         # Planets need no orbit data from the internet: their orbits are built in.
         coordinator = PlanetCoordinator(
             hass, entry, interval,
             planet=conf[CONF_PLANET],
+            place=place,
             min_height=options.get(CONF_MIN_HEIGHT, DEFAULT_MIN_HEIGHT),
             sun_depth=options.get(CONF_SUN_DEPTH, DEFAULT_SUN_DEPTH),
         )
     else:
         api = LocalSatelliteAPI(
             hass,
-            latitude=conf[CONF_LATITUDE],
-            longitude=conf[CONF_LONGITUDE],
-            altitude=conf[CONF_ELEVATION],
+            latitude=place[0],
+            longitude=place[1],
+            altitude=place[2],
             standard_magnitude=options.get(CONF_STANDARD_MAGNITUDE),
         )
         if conf[CONF_TYPE] == TYPE_LOCATION:
@@ -115,6 +153,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {COORDINATOR: coordinator}
     await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+
+    if conf.get(CONF_USE_HOME):
+        async def _home_moved(event) -> None:
+            """Home Assistant's settings changed: start again if the home location is different."""
+            if not _same_place(place, home_place(hass)):
+                _LOGGER.info("%s: the home location changed, recalculating", entry.title)
+                await hass.config_entries.async_reload(entry.entry_id)
+
+        entry.async_on_unload(hass.bus.async_listen(EVENT_CORE_CONFIG_UPDATE, _home_moved))
     return True
 
 
@@ -209,12 +256,12 @@ class PlanetCoordinator(_BaseCoordinator):
     when the first one has finished, when a rise or set time has passed, or every few hours.
     """
 
-    def __init__(self, hass, entry, interval, planet: str, min_height: float, sun_depth: float) -> None:
+    def __init__(self, hass, entry, interval, planet: str, place: tuple[float, float, float],
+                 min_height: float, sun_depth: float) -> None:
         self.planet = planet
         self.min_height = min_height
         self.sun_depth = sun_depth
-        conf = entry.data
-        self.observer = orbit.Observer(conf[CONF_LATITUDE], conf[CONF_LONGITUDE], conf[CONF_ELEVATION])
+        self.observer = orbit.Observer(*place)
         self._viewings: list[dict] = []
         self._rise: float | None = None
         self._set: float | None = None

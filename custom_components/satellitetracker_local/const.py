@@ -14,6 +14,8 @@ TYPE_PLANET = "planet"           # one planet, seen from one place
 # config entry data
 CONF_SATELLITE = "satellite"     # NORAD catalogue number
 CONF_PLANET = "planet"           # which planet: "mercury" ... "pluto" (see planets.py)
+CONF_USE_HOME = "use_home"       # True: watch from Home Assistant's home location, and follow it
+                                 # when it changes. False: watch from the position saved in the entry.
 
 # config entry options
 CONF_MIN_VISIBILITY = "min_visibility"   # shortest visible pass worth listing, seconds
