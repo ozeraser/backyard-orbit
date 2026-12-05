@@ -35,7 +35,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import orbit, planets
+from .plan import build_plan
 from .const import (
+    CONF_GAP,
+    CONF_MIN_PEAK,
+    CONF_PLAN_HOURS,
+    CONF_PREFER,
+    CONF_SATELLITES,
     CONF_MIN_ELEVATION,
     CONF_MIN_HEIGHT,
     CONF_MIN_VISIBILITY,
@@ -47,13 +53,17 @@ from .const import (
     COORDINATOR,
     DEFAULT_MIN_ELEVATION,
     DEFAULT_MIN_HEIGHT,
+    DEFAULT_GAP,
+    DEFAULT_MIN_PEAK,
     DEFAULT_MIN_VISIBILITY,
+    DEFAULT_PLAN_HOURS,
     DEFAULT_POLLING_INTERVAL,
     DEFAULT_RADIUS,
     DEFAULT_SUN_DEPTH,
     DOMAIN,
     TYPE_LOCATION,
     TYPE_PLANET,
+    TYPE_STATION,
 )
 from .local_api import LocalSatelliteAPI
 
@@ -73,6 +83,7 @@ def _platforms(entry: ConfigEntry) -> list[str]:
     return {
         TYPE_LOCATION: LOCATION_PLATFORMS,
         TYPE_PLANET: PLANET_PLATFORMS,
+        TYPE_STATION: LOCATION_PLATFORMS,
     }.get(entry.data[CONF_TYPE], SATELLITE_PLATFORMS)
 
 
@@ -96,6 +107,23 @@ def _same_place(one: tuple, other: tuple) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up one tracked satellite, one planet, or one "what is overhead" location."""
+    if entry.data[CONF_TYPE] == TYPE_STATION:
+        # A capture plan has no place of its own: it reads the passes the satellite entries hold.
+        options = entry.options
+        coordinator = StationCoordinator(
+            hass, entry, options.get(CONF_SCAN_INTERVAL, DEFAULT_POLLING_INTERVAL),
+            satellites=[int(number) for number in entry.data[CONF_SATELLITES]],
+            min_peak=options.get(CONF_MIN_PEAK, DEFAULT_MIN_PEAK),
+            gap=options.get(CONF_GAP, DEFAULT_GAP),
+            hours=options.get(CONF_PLAN_HOURS, DEFAULT_PLAN_HOURS),
+            prefer=int(options.get(CONF_PREFER) or 0) or None,
+        )
+        await coordinator.async_config_entry_first_refresh()
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {COORDINATOR: coordinator}
+        await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))
+        entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+        return True
+
     if CONF_USE_HOME not in entry.data:
         # An entry made before version 1.5.0, which always saved a copy of the position. If that
         # copy is the home location it was almost certainly just the pre-filled default, so from
@@ -240,6 +268,47 @@ class LocationCoordinator(_BaseCoordinator):
             return await self.api.get_above(search_radius=self.radius)
         except (ConnectionError, ValueError) as error:
             raise UpdateFailed(str(error)) from error
+
+
+class StationCoordinator(_BaseCoordinator):
+    """Keeps one receiver's capture plan up to date.
+
+    It works nothing out about orbits itself: it takes the pass lists the satellite entries
+    already hold and decides which passes are worth recording (see plan.build_plan).
+
+    self.data is a dict:
+        "plan"       every upcoming pass of the chosen satellites, soonest first, each marked
+                     record or skip
+        "missing"    catalogue numbers that were chosen but are not being tracked (any more)
+        "generated"  when the plan was made, unix seconds
+    """
+
+    def __init__(self, hass, entry, interval, satellites: list[int], min_peak: float, gap: float,
+                 hours: float, prefer: int | None) -> None:
+        self.satellites = satellites
+        self.station_entry = entry      # its options also hold the receiver's picture settings
+        self.min_peak, self.gap, self.hours, self.prefer = min_peak, gap, hours, prefer
+        super().__init__(hass, entry, None, interval)
+
+    async def _async_update_data(self) -> dict:
+        tracked = {}
+        for holder in self.hass.data.get(DOMAIN, {}).values():
+            # hass.data[DOMAIN] also holds the shared orbit-data store, which is not a dict.
+            other = holder.get(COORDINATOR) if isinstance(holder, dict) else None
+            # The same satellite may be watched from two places; the first entry found is used.
+            if isinstance(other, SatelliteCoordinator) and other.data and other.satellite not in tracked:
+                tracked[other.satellite] = other
+        now = time.time()
+        wanted = [{"norad": number, "name": tracked[number].display_name,
+                   "passes": tracked[number].data.get("radio_passes")}
+                  for number in self.satellites if number in tracked]
+        return {
+            "plan": build_plan(wanted, now, hours=self.hours, min_peak=self.min_peak, gap=self.gap,
+                               prefer=self.prefer),
+            # Just after a restart the satellite entries may not be ready yet; they are on the next refresh.
+            "missing": [number for number in self.satellites if number not in tracked],
+            "generated": int(now),
+        }
 
 
 class PlanetCoordinator(_BaseCoordinator):

@@ -153,6 +153,30 @@ Things to know:
   limits, so its sensors may show a date well ahead. Lowering the height limit finds more.
 - If no viewing is found in the next 200 days (possible near the poles) the sensors are empty.
 
+## A capture plan for a receiver
+
+For a device that records satellites as they pass, such as a Raspberry Pi with a radio. Add the
+satellites first, then add **A capture plan for a receiver**, give the receiver a name and tick
+the satellites it records. You get one sensor, `sensor.<name>_capture_plan`.
+
+- Its value is how many passes are to be recorded in the planning window.
+- The `plan` attribute lists every upcoming pass of those satellites, soonest first: `norad`,
+  `name`, `start_unix`, `end_unix`, `max_elevation`, `record` (true or false) and, for a skipped
+  pass, `reason` (`too_low` or `clash`) and `clash_with`.
+- A receiver records one thing at a time. Where passes overlap, the preferred satellite wins, then
+  the higher pass, then the earlier one.
+- The `receiver` attribute tells the receiver where it is (Home Assistant's home location) and how
+  to make its pictures: `render` (`coarse` or `exact`), `projection_scale`, `composites` and
+  `spread_image`. These are written for MeteorDemod; other receivers can ignore them.
+
+Nothing is sent to the receiver: it reads the sensor through Home Assistant's API (with a
+long-lived access token) and keeps its own copy, so it carries on if the network drops.
+
+Options, in two pages: the refresh interval, the lowest peak worth recording, the time the
+receiver needs between recordings, how far ahead to plan and which satellite wins a clash; then
+map rendering (coarse or exact), picture size, which extra composites to make and whether to make
+the rectified picture.
+
 ## Options
 
 Press the cog on an entry to change:

@@ -22,7 +22,20 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.const import CONF_TYPE, UnitOfTime
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import COORDINATOR, DOMAIN, TYPE_LOCATION, TYPE_PLANET
+from .const import (
+    COMPOSITES,
+    CONF_COMPOSITES,
+    CONF_PROJECTION_SCALE,
+    CONF_RENDER,
+    CONF_SPREAD_IMAGE,
+    COORDINATOR,
+    DEFAULT_PROJECTION_SCALE,
+    DEFAULT_RENDER,
+    DOMAIN,
+    TYPE_LOCATION,
+    TYPE_PLANET,
+    TYPE_STATION,
+)
 from .entity import device_info, local_time_text
 
 PASSES_SHOWN = 5
@@ -35,6 +48,10 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
     if entry.data[CONF_TYPE] == TYPE_LOCATION:
         async_add_entities([OverheadSensor(coordinator)])
+        return
+
+    if entry.data[CONF_TYPE] == TYPE_STATION:
+        async_add_entities([CapturePlanSensor(coordinator)])
         return
 
     if entry.data[CONF_TYPE] == TYPE_PLANET:
@@ -239,3 +256,70 @@ class OverheadSensor(CoordinatorEntity, SensorEntity):
             attributes[f"sat_{number}_longitude"] = satellite["satlng"]
             attributes[f"sat_{number}_elevation"] = satellite["satalt"]
         return attributes
+
+
+class CapturePlanSensor(CoordinatorEntity, SensorEntity):
+    """A receiver's capture plan: which upcoming passes to record.
+
+    Value: how many passes are to be recorded. The "plan" attribute lists every upcoming pass of
+    the chosen satellites, soonest first: norad, name, start_unix, end_unix, max_elevation,
+    record (true or false) and, when skipped, reason ("too_low" or "clash") and clash_with.
+    A receiver reads this sensor and keeps its own copy of the list.
+    """
+
+    _attr_icon = "mdi:radio-tower"
+    _attr_native_unit_of_measurement = "passes"
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_name = f"{coordinator.display_name} Capture Plan"
+        self._attr_unique_id = f"{coordinator.entry_id}_capture_plan"
+        self._attr_device_info = device_info(coordinator, "Receiver")
+
+    def _plan(self) -> list[dict]:
+        return (self.coordinator.data or {}).get("plan") or []
+
+    @property
+    def native_value(self) -> int:
+        return sum(1 for item in self._plan() if item["record"])
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        data = self.coordinator.data or {}
+        plan = [dict(item, start=local_time_text(item["start_unix"])) for item in self._plan()]
+        attributes = {
+            "plan": plan,
+            "generated_unix": data.get("generated"),
+            "min_peak": self.coordinator.min_peak,
+            "not_tracked": data.get("missing") or [],
+        }
+        upcoming = next((item for item in plan if item["record"]), None)
+        if upcoming is not None:
+            attributes["next_name"] = upcoming["name"]
+            attributes["next_norad"] = upcoming["norad"]
+            attributes["next_start"] = upcoming["start"]
+            attributes["next_start_unix"] = upcoming["start_unix"]
+            attributes["next_end_unix"] = upcoming["end_unix"]
+            attributes["next_max_elevation"] = upcoming["max_elevation"]
+        attributes["receiver"] = self._receiver()
+        return attributes
+
+    def _receiver(self) -> dict:
+        """Where the receiver is and how it should make its pictures, for the receiver to apply.
+
+        The position is Home Assistant's home location (the receiver uses it for its own pass
+        predictions and to place the map on its pictures).
+        """
+        options = self.coordinator.station_entry.options
+        config = self.coordinator.hass.config
+        composites = [key for key in COMPOSITES if key in (options.get(CONF_COMPOSITES) or [])]
+        return {
+            "latitude": round(float(config.latitude), 5),
+            "longitude": round(float(config.longitude), 5),
+            "altitude_m": int(round(float(config.elevation or 0))),
+            "render": options.get(CONF_RENDER, DEFAULT_RENDER),
+            "projection_scale": float(options.get(CONF_PROJECTION_SCALE, DEFAULT_PROJECTION_SCALE)),
+            "composites": composites,
+            "spread_image": bool(options.get(CONF_SPREAD_IMAGE, False)),
+            "min_peak": self.coordinator.min_peak,
+        }

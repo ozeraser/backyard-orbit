@@ -30,28 +30,47 @@ from homeassistant.const import (
     CONF_TYPE,
 )
 from homeassistant.core import callback
+from homeassistant.helpers import config_validation as cv
 
 from .const import (
+    COMPOSITES,
+    CONF_COMPOSITES,
+    CONF_GAP,
     CONF_MIN_ALERT,
     CONF_MIN_ELEVATION,
     CONF_MIN_HEIGHT,
+    CONF_MIN_PEAK,
     CONF_MIN_VISIBILITY,
+    CONF_PLAN_HOURS,
     CONF_PLANET,
+    CONF_PREFER,
+    CONF_PROJECTION_SCALE,
+    CONF_RENDER,
     CONF_SATELLITE,
+    CONF_SATELLITES,
+    CONF_SPREAD_IMAGE,
     CONF_STANDARD_MAGNITUDE,
     CONF_SUN_DEPTH,
     CONF_USE_HOME,
+    DEFAULT_GAP,
     DEFAULT_MIN_ALERT,
     DEFAULT_MIN_ELEVATION,
     DEFAULT_MIN_HEIGHT,
+    DEFAULT_MIN_PEAK,
     DEFAULT_MIN_VISIBILITY,
+    DEFAULT_PLAN_HOURS,
     DEFAULT_POLLING_INTERVAL,
+    DEFAULT_PROJECTION_SCALE,
     DEFAULT_RADIUS,
+    DEFAULT_RENDER,
     DEFAULT_SUN_DEPTH,
     DOMAIN,
+    RENDER_COARSE,
+    RENDER_EXACT,
     TYPE_LOCATION,
     TYPE_PLANET,
     TYPE_SATELLITE,
+    TYPE_STATION,
 )
 from .local_api import SatelliteNotFound, TooManyMatches, async_get_tle_store
 from .planets import PLANET_NAMES
@@ -88,6 +107,8 @@ def _place_id(place: dict, use_home: bool) -> str:
 
 def _unique_id(data: dict) -> str:
     """One satellite, planet or overhead sensor may be set up once for each place."""
+    if data[CONF_TYPE] == TYPE_STATION:
+        return "station_" + data[CONF_NAME].strip().lower()
     where = _place_id(data, bool(data.get(CONF_USE_HOME)))
     if data[CONF_TYPE] == TYPE_PLANET:
         return f"planet_{data[CONF_PLANET]}_{where}"
@@ -141,6 +162,8 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_location()
             if user_input[CONF_TYPE] == TYPE_PLANET:
                 return await self.async_step_planet()
+            if user_input[CONF_TYPE] == TYPE_STATION:
+                return await self.async_step_station()
             return await self.async_step_satellite()
 
         return self.async_show_form(
@@ -150,8 +173,40 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     TYPE_SATELLITE: "A satellite",
                     TYPE_PLANET: "A planet",
                     TYPE_LOCATION: "Tracked satellites overhead",
+                    TYPE_STATION: "A capture plan for a receiver",
                 }),
             }),
+        )
+
+    # ------------------------------------------------------------------ a receiver's capture plan
+    def _tracked_satellites(self) -> dict:
+        """Catalogue number (as text) -> name, for every satellite that has been added."""
+        return {str(entry.data[CONF_SATELLITE]): entry.data[CONF_NAME]
+                for entry in self._async_current_entries() if entry.data.get(CONF_TYPE) == TYPE_SATELLITE}
+
+    async def async_step_station(self, user_input=None):
+        """A receiver, and which of the tracked satellites it records."""
+        tracked = self._tracked_satellites()
+        if not tracked:
+            return self.async_abort(reason="no_satellites")
+        errors = {}
+        if user_input is not None:
+            name = user_input[CONF_NAME].strip()
+            chosen = [int(number) for number in user_input.get(CONF_SATELLITES) or []]
+            if not name or not chosen:
+                errors["base"] = "nothing_chosen"
+            else:
+                data = {CONF_TYPE: TYPE_STATION, CONF_NAME: name, CONF_SATELLITES: chosen}
+                await self.async_set_unique_id(_unique_id(data))
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(title=name, data=data)
+        return self.async_show_form(
+            step_id="station",
+            data_schema=vol.Schema({
+                vol.Required(CONF_NAME, default="Receiver"): str,
+                vol.Required(CONF_SATELLITES, default=list(tracked)): cv.multi_select(tracked),
+            }),
+            errors=errors,
         )
 
     # ------------------------------------------------------------------ step 2: which planet
@@ -324,9 +379,49 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             errors["base"] = "already_configured"
         return self.async_show_form(step_id="place", data_schema=vol.Schema(_place_schema(saved)), errors=errors)
 
+    async def async_step_station(self, user_input=None):
+        """A receiver's rules: what is worth recording, and what wins when two passes overlap."""
+        if user_input is not None:
+            self._options = dict(user_input)
+            return await self.async_step_pictures()
+        options = self._config_entry.options
+        names = {str(entry.data[CONF_SATELLITE]): entry.data[CONF_NAME]
+                 for entry in self.hass.config_entries.async_entries(DOMAIN)
+                 if entry.data.get(CONF_TYPE) == TYPE_SATELLITE
+                 and entry.data[CONF_SATELLITE] in self._config_entry.data[CONF_SATELLITES]}
+        return self.async_show_form(step_id="station", data_schema=vol.Schema({
+            vol.Optional(CONF_SCAN_INTERVAL,
+                         default=options.get(CONF_SCAN_INTERVAL, DEFAULT_POLLING_INTERVAL)): vol.All(int, vol.Range(min=10)),
+            vol.Optional(CONF_MIN_PEAK,
+                         default=options.get(CONF_MIN_PEAK, DEFAULT_MIN_PEAK)): vol.All(int, vol.Range(min=0, max=89)),
+            vol.Optional(CONF_GAP, default=options.get(CONF_GAP, DEFAULT_GAP)): vol.All(int, vol.Range(min=0, max=3600)),
+            vol.Optional(CONF_PLAN_HOURS,
+                         default=options.get(CONF_PLAN_HOURS, DEFAULT_PLAN_HOURS)): vol.All(int, vol.Range(min=1, max=240)),
+            vol.Optional(CONF_PREFER, default=str(options.get(CONF_PREFER, "0"))): vol.In(
+                {"0": "The higher pass", **names}),
+        }))
+
+    async def async_step_pictures(self, user_input=None):
+        """How the receiver makes its pictures. The receiver reads these from the plan sensor."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data={**self._options, **user_input})
+        options = self._config_entry.options
+        return self.async_show_form(step_id="pictures", data_schema=vol.Schema({
+            vol.Optional(CONF_RENDER, default=options.get(CONF_RENDER, DEFAULT_RENDER)): vol.In({
+                RENDER_COARSE: "Coarse: fast, needs little memory",
+                RENDER_EXACT: "Exact: pixel-exact, slower",
+            }),
+            vol.Optional(CONF_PROJECTION_SCALE, default=options.get(CONF_PROJECTION_SCALE, DEFAULT_PROJECTION_SCALE)):
+                vol.All(vol.Coerce(float), vol.Range(min=0.1, max=2.0)),
+            vol.Optional(CONF_COMPOSITES, default=list(options.get(CONF_COMPOSITES, []))): cv.multi_select(COMPOSITES),
+            vol.Optional(CONF_SPREAD_IMAGE, default=bool(options.get(CONF_SPREAD_IMAGE, False))): bool,
+        }))
+
     async def async_step_init(self, user_input=None):
         """Show the options, or save them."""
         errors = {}
+        if self._config_entry.data[CONF_TYPE] == TYPE_STATION:
+            return await self.async_step_station(user_input)
         if user_input is not None:
             self._options = {key: value for key, value in user_input.items() if key != CONF_USE_HOME}
             if not user_input.get(CONF_USE_HOME, False):

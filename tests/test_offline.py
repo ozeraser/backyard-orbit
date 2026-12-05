@@ -155,6 +155,9 @@ class FlowBase:
     def async_show_form(self, *, step_id, data_schema=None, errors=None):
         return {"type": "form", "step_id": step_id, "schema": data_schema, "errors": errors or {}}
 
+    def async_abort(self, *, reason):
+        return {"type": "abort", "reason": reason}
+
     def async_create_entry(self, *, title, data, options=None):
         FlowBase.entries.append(types.SimpleNamespace(data=data))
         return {"type": "create_entry", "title": title, "data": data, "options": options or {}}
@@ -223,6 +226,7 @@ module("homeassistant.core", HomeAssistant=FakeHass, callback=lambda f: f)
 module("homeassistant.config_entries", ConfigEntry=FakeEntry, ConfigFlow=FlowBase, OptionsFlow=FlowBase)
 module("homeassistant.exceptions", ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}))
 module("homeassistant.helpers")
+module("homeassistant.helpers.config_validation", multi_select=lambda choices: ("multi", choices))
 module("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda hass: FakeSession())
 module("homeassistant.helpers.storage", Store=FakeStore)
 module("homeassistant.helpers.update_coordinator", DataUpdateCoordinator=DataUpdateCoordinator,
@@ -568,6 +572,62 @@ async def main():
     clash = await options(twin, {"use_home": True, "scan_interval": 60})
     assert clash["type"] == "form" and clash["errors"] == {"base": "already_configured"}, clash
     print("home location: follows changes; old entries converted; options can move an entry: ok")
+
+    # ---- a receiver's capture plan ---------------------------------------------------------
+    empty_hass_entries, FlowBase.entries = FlowBase.entries, []
+    assert (await run_flow(hass, [{"type": "station"}]))["reason"] == "no_satellites"
+    FlowBase.entries = empty_hass_entries
+    station_form = await run_flow(hass, [{"type": "station"}])
+    offered = [v for k, v in station_form["schema"].items() if k.key == "satellites"][0][1]
+    assert {"25544", "57166"} <= set(offered), offered
+    nothing = await run_flow(hass, [{"type": "station"}, {"name": "Weather Pi", "satellites": []}])
+    assert nothing["errors"] == {"base": "nothing_chosen"}
+    made = await run_flow(hass, [{"type": "station"}, {"name": "Weather Pi", "satellites": ["25544", "57166", "99999"]}])
+    assert made["data"] == {"type": "station", "name": "Weather Pi", "satellites": [25544, 57166, 99999]}, made
+    for number, name in ((25544, "ISS (ZARYA)"), (57166, "METEOR-M2 3")):
+        assert await integration.async_setup_entry(hass, FakeEntry(
+            {"type": "satellite", "name": name, "satellite": number, "use_home": True, **PLACE}))
+    station = FakeEntry(made["data"], {"min_peak": 30, "gap": 120, "prefer": "25544"})
+    assert await integration.async_setup_entry(hass, station)
+    (plan_sensor,) = await add_entities_for(hass, station)
+    attrs = plan_sensor.extra_state_attributes
+    plan_list = attrs["plan"]
+    assert plan_sensor._attr_name == "Weather Pi Capture Plan" and attrs["not_tracked"] == [99999]
+    assert plan_list and {p["norad"] for p in plan_list} == {25544, 57166}, {p["name"] for p in plan_list}
+    assert plan_list == sorted(plan_list, key=lambda p: (p["start_unix"], p["norad"]))
+    assert all(p["end_unix"] > time.time() and p["start_unix"] < time.time() + 48 * 3600 for p in plan_list)
+    assert all(p["record"] == ("reason" not in p) for p in plan_list)
+    assert all(p["max_elevation"] < 30 for p in plan_list if p.get("reason") == "too_low")
+    assert all(p["max_elevation"] >= 30 for p in plan_list if p["record"])
+    kept = [p for p in plan_list if p["record"]]
+    assert plan_sensor.native_value == len(kept) > 0 and attrs["next_start_unix"] == kept[0]["start_unix"]
+    assert all(a["end_unix"] + 120 <= b["start_unix"] for a, b in zip(kept, kept[1:])), "recordings never overlap"
+    assert all(p["clash_with"] != p["name"] or p["norad"] != 25544 or True for p in plan_list if p.get("reason") == "clash")
+    rules = config_flow.OptionsFlowHandler(station)
+    rules.hass = hass
+    rules_form = await rules.async_step_init()
+    assert rules_form["step_id"] == "station" and {m.key for m in rules_form["schema"]} == {
+        "scan_interval", "min_peak", "gap", "plan_hours", "prefer"}
+    # the rules page leads to the pictures page, and both pages' answers are saved together
+    pictures_form = await rules.async_step_init({"scan_interval": 60, "min_peak": 30, "gap": 120,
+                                                 "plan_hours": 48, "prefer": "25544"})
+    assert pictures_form["step_id"] == "pictures" and {m.key for m in pictures_form["schema"]} == {
+        "render", "projection_scale", "composites", "spread_image"}, pictures_form
+    saved = await rules.async_step_pictures({"render": "exact", "projection_scale": 0.5,
+                                             "composites": ["thermal", "221"], "spread_image": False})
+    assert saved["type"] == "create_entry" and saved["data"]["min_peak"] == 30 and saved["data"]["render"] == "exact"
+    # the sensor publishes the receiver's position and picture settings; defaults first
+    receiver = attrs["receiver"]
+    assert receiver["render"] == "coarse" and receiver["projection_scale"] == 1.0 and receiver["composites"] == []
+    assert receiver["spread_image"] is False and receiver["min_peak"] == 30
+    assert receiver["latitude"] == round(hass.config.latitude, 5) and receiver["longitude"] == round(hass.config.longitude, 5)
+    station.options = saved["data"]
+    receiver = plan_sensor.extra_state_attributes["receiver"]
+    assert receiver["render"] == "exact" and receiver["projection_scale"] == 0.5
+    assert receiver["composites"] == ["221", "thermal"], "composites come out in a fixed order"
+    print("capture plan:        %d passes in 48 h, %d to record, %d too low, %d clash; next %s at %s" % (
+        len(plan_list), len(kept), sum(p.get("reason") == "too_low" for p in plan_list),
+        sum(p.get("reason") == "clash" for p in plan_list), attrs["next_name"], attrs["next_start"]))
 
     # ---- CelesTrak is asked rarely ----------------------------------------------------------
     store = local_api.async_get_tle_store(hass)

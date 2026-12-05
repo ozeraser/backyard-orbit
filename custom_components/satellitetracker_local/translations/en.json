@@ -49,16 +49,26 @@
           "longitude": "Longitude",
           "elevation": "Height above sea level (m)"
         }
+      },
+      "station": {
+        "title": "Capture plan for a receiver",
+        "description": "For a device that records satellites as they pass, such as a Raspberry Pi with a radio. You get one sensor that lists the upcoming passes of the satellites you choose and marks each one record or skip. The device reads that list; nothing is sent to it.",
+        "data": {
+          "name": "Name of the receiver",
+          "satellites": "Satellites it records"
+        }
       }
     },
     "error": {
       "satellite_not_found": "CelesTrak knows no satellite with that name or number.",
       "too_many_matches": "Too many satellites match that name. Type more of it, or use the catalogue number.",
       "cannot_connect": "Can't reach CelesTrak to fetch the satellite's orbit data.",
-      "unknown": "Something unexpected went wrong. The Home Assistant log has the details."
+      "unknown": "Something unexpected went wrong. The Home Assistant log has the details.",
+      "nothing_chosen": "Give the receiver a name and choose at least one satellite."
     },
     "abort": {
-      "already_configured": "That is already set up for this location."
+      "already_configured": "That is already set up for this location.",
+      "no_satellites": "Add at least one satellite first."
     }
   },
   "options": {
@@ -85,6 +95,27 @@
           "latitude": "Latitude",
           "longitude": "Longitude",
           "elevation": "Height above sea level (m)"
+        }
+      },
+      "station": {
+        "title": "Capture plan rules",
+        "data": {
+          "scan_interval": "Refresh interval (seconds)",
+          "min_peak": "Lowest peak height worth recording (degrees)",
+          "gap": "Time the receiver needs between recordings (seconds)",
+          "plan_hours": "How far ahead to plan (hours)",
+          "prefer": "When two passes overlap, record"
+        },
+        "description": "Which passes are worth recording. The next page sets how the receiver makes its pictures."
+      },
+      "pictures": {
+        "title": "How the receiver makes its pictures",
+        "description": "The receiver reads these from the capture plan sensor and applies them (written for MeteorDemod). Coarse rendering is quick and suits a 512 MB board; exact rendering is pixel-exact but slower. Each composite is one more picture per pass and needs more memory.",
+        "data": {
+          "render": "Map rendering",
+          "projection_scale": "Picture size (1 = full size)",
+          "composites": "Extra composite pictures",
+          "spread_image": "Also make the rectified (spread) picture"
         }
       }
     },
